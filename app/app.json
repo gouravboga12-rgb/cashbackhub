@@ -3,7 +3,7 @@
     "name": "Perkfy",
     "slug": "perkfy",
     "scheme": "perkfy",
-    "version": "1.1.6",
+    "version": "1.1.8",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -22,7 +22,7 @@
         "backgroundColor": "#1E1B4B"
       },
       "package": "com.perkfy.app",
-      "versionCode": 7,
+      "versionCode": 9,
       "googleServicesFile": "./google-services.json",
       "permissions": [
         "RECEIVE_BOOT_COMPLETED",
@@ -60,7 +60,7 @@
       [
         "react-native-google-mobile-ads",
         {
-          "androidAppId": "ca-app-pub-7975874630816543~2575911965",
+          "androidAppId": "ca-app-pub-6123762634210917~5555744195",
           "iosAppId": "ca-app-pub-3940256099942544~1458002511"
         }
       ],

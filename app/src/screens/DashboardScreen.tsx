@@ -280,10 +280,10 @@ export default function DashboardScreen({ navigation }: any) {
           >
             <Text style={styles.heroBannerTag}>⚡ DAILY REWARDS HUB</Text>
             <Text style={styles.heroBannerHeading}>
-              Earn Real Cash & Instant Gift Vouchers!
+              Collect Daily Perks & Unlock Gift Vouchers!
             </Text>
             <Text style={styles.heroBannerSubtext}>
-              Check in daily, watch video ads, and spin the lucky wheel to claim your points.
+              Check in daily, complete challenges, and spin the wheel to collect perks.
             </Text>
           </LinearGradient>
         </View>
@@ -353,7 +353,7 @@ export default function DashboardScreen({ navigation }: any) {
                 activeOpacity={0.85}
                 style={styles.convertedRupeeBox}
               >
-                <Text style={styles.convertedRupeeLabel}>CONVERTED RUPEES</Text>
+                <Text style={styles.convertedRupeeLabel}>EST. VOUCHER VALUE</Text>
                 <Text style={styles.convertedRupeeValue}>₹{rupeeValue}</Text>
               </TouchableOpacity>
             )}
@@ -426,7 +426,7 @@ export default function DashboardScreen({ navigation }: any) {
                 <View style={styles.activityDetails}>
                   <Text style={styles.activityTitle}>Lucky Mystery Box</Text>
                   <Text style={styles.activityDesc}>
-                    Open daily surprise box to unbox random cash points (up to 100 pts)
+                    Open daily surprise box to unbox bonus perk points (up to 100 pts)
                   </Text>
                 </View>
               </View>
@@ -453,7 +453,7 @@ export default function DashboardScreen({ navigation }: any) {
               </TouchableOpacity>
             </View>
 
-            {/* Play Dice Game Item */}
+            {/* Play Dice Activity Item */}
             <View style={styles.activityRow}>
               <View style={styles.activityLeft}>
                 <LinearGradient
@@ -467,7 +467,7 @@ export default function DashboardScreen({ navigation }: any) {
                     Play Dice ({diceProgress.completed}/{diceProgress.limit})
                   </Text>
                   <Text style={styles.activityDesc}>
-                    Watch sponsor ad & roll lucky 3D die for up to 10 points per roll
+                    Roll lucky 3D die to collect up to 10 perk points per roll
                   </Text>
                 </View>
               </View>
@@ -551,7 +551,7 @@ export default function DashboardScreen({ navigation }: any) {
               </View>
               <View>
                 <Text style={styles.guidelinesTitle}>App Guidelines & Reward Rules</Text>
-                <Text style={styles.guidelinesSub}>AdMob Compliant • Tap to {guidelinesExpanded ? 'hide' : 'view'} details</Text>
+                <Text style={styles.guidelinesSub}>Platform Rules & Fair Play • Tap to {guidelinesExpanded ? 'hide' : 'view'} details</Text>
               </View>
             </View>
             {guidelinesExpanded ? (
@@ -570,7 +570,7 @@ export default function DashboardScreen({ navigation }: any) {
                   <Text style={styles.strictPolicyTitle}>Strict Fair Play Policy</Text>
                 </View>
                 <Text style={styles.strictPolicyText}>
-                  {platformSettings?.strict_policy_warning || '🚨 Strict Policy: 1 Device = 1 Account Only. Using multiple accounts or phone numbers on the same mobile device is strictly prohibited and will lead to permanent account suspension and cancellation of all reward withdrawals.'}
+                  {platformSettings?.strict_policy_warning || '🚨 Strict Policy: 1 Device = 1 Account Only. Using multiple accounts or phone numbers on the same mobile device is strictly prohibited and will lead to permanent account suspension and cancellation of all pending voucher redemptions.'}
                 </Text>
               </View>
 
@@ -595,10 +595,10 @@ export default function DashboardScreen({ navigation }: any) {
                     </View>
 
                     <Text style={styles.guideVideoHeading}>
-                      ▶️ {platformSettings.guide_video_title || 'How to Use Perkfy & Earn Rewards Daily'}
+                      ▶️ {platformSettings.guide_video_title || 'How to Use Perkfy & Collect Daily Perks'}
                     </Text>
                     <Text style={styles.guideVideoSub}>
-                      {platformSettings.guide_video_description || 'This video is used for guiding you how to use the app correctly and earn rewards.'}
+                      {platformSettings.guide_video_description || 'This video is used for guiding you how to use the app correctly and collect daily perks.'}
                     </Text>
 
                     <View style={styles.guideVideoWatchBtn}>
@@ -629,9 +629,9 @@ export default function DashboardScreen({ navigation }: any) {
                   <Dices size={16} color="#4F46E5" />
                 </View>
                 <View style={styles.guidelineContent}>
-                  <Text style={styles.guidelineItemTitle}>Lucky 3D Dice Game</Text>
+                  <Text style={styles.guidelineItemTitle}>Daily Lucky 3D Dice Activity</Text>
                   <Text style={styles.guidelineItemText}>
-                    Roll the 3D dice up to <Text style={styles.guidelineHighlight}>{diceProgress.limit || 10} times daily</Text>. Win points matching the dice face multiplier. 100% free to play.
+                    Roll the 3D dice up to <Text style={styles.guidelineHighlight}>{diceProgress.limit || 10} times daily</Text> to collect daily loyalty perks. 100% free activity with no purchase required.
                   </Text>
                 </View>
               </View>
@@ -642,9 +642,9 @@ export default function DashboardScreen({ navigation }: any) {
                   <Disc size={16} color="#EA580C" />
                 </View>
                 <View style={styles.guidelineContent}>
-                  <Text style={styles.guidelineItemTitle}>Lucky Spin & Win</Text>
+                  <Text style={styles.guidelineItemTitle}>Daily Spin Wheel</Text>
                   <Text style={styles.guidelineItemText}>
-                    Spin up to <Text style={styles.guidelineHighlight}>{spinDailyLimit} times daily</Text> (cost: {costPerSpin} pts per spin). Win reward multipliers, cash points, or try again.
+                    Spin up to <Text style={styles.guidelineHighlight}>{spinDailyLimit} times daily</Text> (cost: {costPerSpin} pts per spin) to collect bonus loyalty perks and multiplier tokens.
                   </Text>
                 </View>
               </View>
@@ -670,7 +670,7 @@ export default function DashboardScreen({ navigation }: any) {
                 <View style={styles.guidelineContent}>
                   <Text style={styles.guidelineItemTitle}>Redemption & Conversion Rate</Text>
                   <Text style={styles.guidelineItemText}>
-                    Redeem your points for official digital gift cards (Amazon, Flipkart, PhonePe, Google Play, etc.) at the rate of <Text style={styles.guidelineHighlight}>{ratio} Points = ₹1.00</Text>. Minimum redemption threshold is <Text style={styles.guidelineHighlight}>₹{platformSettings.min_withdrawal_rupees || 100} ({(platformSettings.min_withdrawal_rupees || 100) * ratio} Points)</Text>.
+                    Redeem your points for official digital gift cards (Amazon, Flipkart, Google Play, Swiggy, etc.) at the rate of <Text style={styles.guidelineHighlight}>{ratio} Points = ₹1.00</Text>. Minimum redemption threshold is <Text style={styles.guidelineHighlight}>₹{platformSettings.min_withdrawal_rupees || 100} ({(platformSettings.min_withdrawal_rupees || 100) * ratio} Points)</Text>.
                   </Text>
                 </View>
               </View>
@@ -692,7 +692,7 @@ export default function DashboardScreen({ navigation }: any) {
               <View style={styles.fairPlayBox}>
                 <ShieldCheck size={18} color="#4338CA" />
                 <Text style={styles.fairPlayText}>
-                  <Text style={{ fontWeight: '800' }}>Fair Play & Security Guarantee:</Text> Perkfy strictly adheres to Google AdMob traffic policies. The use of VPNs, bots, proxies, auto-clickers, or duplicate accounts is strictly prohibited and results in immediate disqualification and account forfeiture.
+                  <Text style={{ fontWeight: '800' }}>Fair Play & Security Guarantee:</Text> Perkfy strictly enforces genuine user engagement standards. The use of VPNs, emulators, bots, automated scripts, or duplicate accounts is strictly prohibited and results in immediate account disqualification.
                 </Text>
               </View>
             </View>
@@ -712,7 +712,7 @@ export default function DashboardScreen({ navigation }: any) {
           <View style={styles.dicePromoTextCol}>
             <Text style={styles.dicePromoTitle}>Roll the Dice. Win Instant Points!</Text>
             <Text style={styles.dicePromoSub}>
-              Watch a short sponsor ad & roll the lucky 3D die up to {diceProgress.limit} times daily!
+              Roll the lucky 3D die up to {diceProgress.limit} times daily to collect perks!
             </Text>
           </View>
 

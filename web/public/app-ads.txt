@@ -1,2 +1,2 @@
-# Google AdMob app-ads.txt for Perkfy (SS Innovations)
-google.com, pub-7975874630816543, DIRECT, f08c47fec0942fa0
+# Google AdMob app-ads.txt for Perkfy (Individual Account)
+google.com, pub-6123762634210917, DIRECT, f08c47fec0942fa0

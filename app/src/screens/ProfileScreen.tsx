@@ -781,10 +781,10 @@ export default function ProfileScreen({ navigation }: any) {
                 <View style={{ gap: 10 }}>
                   <Text style={styles.infoTextHeading}>Terms & Conditions</Text>
                   <Text style={styles.infoText}>
-                    1. <Text style={{ fontWeight: '800' }}>Promotional Rewards Model:</Text> Perkfy is a 100% free-to-play loyalty and promotional reward service. No purchase, payment, or wager of real money is required or permitted to play games or win points.
+                    1. <Text style={{ fontWeight: '800' }}>Promotional Loyalty Model:</Text> Perkfy is a 100% free-to-use loyalty and engagement rewards platform. No purchase, payment, or wager of money is required or permitted to participate in activities or collect points.
                   </Text>
                   <Text style={styles.infoText}>
-                    2. <Text style={{ fontWeight: '800' }}>Not Gambling / No Real Money Betting:</Text> Points accumulated in the app have no direct cash value and represent promotional tokens redeemable strictly for approved partner merchant gift cards (e.g. Amazon, Flipkart, Swiggy, Google Play) or direct cashback subject to platform redemption terms and inventory.
+                    2. <Text style={{ fontWeight: '800' }}>Digital Vouchers Only:</Text> Points accumulated in the app have no direct cash value and represent promotional tokens redeemable strictly for approved partner merchant gift cards (e.g. Amazon, Flipkart, Swiggy, Google Play) subject to platform redemption terms and inventory.
                   </Text>
                   <Text style={styles.infoText}>
                     3. <Text style={{ fontWeight: '800' }}>One Account Per Person:</Text> Each user may register and operate only one account. Use of emulators, bot scripts, VPN fraud, or multiple accounts is strictly prohibited and results in immediate termination and forfeiture of points.

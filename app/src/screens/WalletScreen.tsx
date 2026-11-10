@@ -136,13 +136,13 @@ export default function WalletScreen({ navigation }: any) {
     }
 
     if (!numRupees || numRupees < minRupees) {
-      setFeedbackError(`Minimum withdrawal amount is ₹${minRupees.toFixed(2)} (${minPoints} Points).`);
+      setFeedbackError(`Minimum redemption amount is ₹${minRupees.toFixed(2)} (${minPoints} Points).`);
       return;
     }
 
     if (pointsRequired > availablePoints) {
       setFeedbackError(
-        `Insufficient Points: You have ${availablePoints} Pts (₹${availableRupees}). You need ${neededPoints} more Pts (₹${neededRupees}) to withdraw ₹${numRupees.toFixed(2)}.`
+        `Insufficient Points: You have ${availablePoints} Pts (₹${availableRupees}). You need ${neededPoints} more Pts (₹${neededRupees}) to redeem ₹${numRupees.toFixed(2)}.`
       );
       return;
     }
@@ -170,12 +170,12 @@ export default function WalletScreen({ navigation }: any) {
         setFeedbackError(null);
         await refreshWallet();
         await fetchTransactions();
-        showInAppNotification('Withdrawal Submitted! 🎉', `₹${numRupees} ${selectedBrand.name} placed.`);
+        showInAppNotification('Redemption Submitted! 🎉', `₹${numRupees} ${selectedBrand.name} placed.`);
       } else {
-        setFeedbackError(res.data?.message || 'Withdrawal request failed.');
+        setFeedbackError(res.data?.message || 'Redemption request failed.');
       }
     } catch (err: any) {
-      setFeedbackError(err.response?.data?.message || 'Failed to submit withdrawal request.');
+      setFeedbackError(err.response?.data?.message || 'Failed to submit redemption request.');
     } finally {
       setSubmitting(false);
     }
@@ -260,22 +260,22 @@ export default function WalletScreen({ navigation }: any) {
               style={styles.myWdBtn}
               activeOpacity={0.8}
             >
-              <Text style={styles.myWdBtnText}>My Withdrawals</Text>
+              <Text style={styles.myWdBtnText}>My Redemptions</Text>
               <ArrowRight size={12} color="#FFFFFF" />
             </TouchableOpacity>
           </View>
         </LinearGradient>
 
-        {/* 2. DEDICATED GIFT CARD WITHDRAWAL SECTION (1:1 with Web) */}
+        {/* 2. DEDICATED GIFT CARD REDEMPTION SECTION (1:1 with Web) */}
         <View style={styles.cardWhite}>
           {successWithdrawal ? (
             <View style={styles.successBanner}>
               <View style={styles.successIconCircle}>
                 <CheckCircle2 size={32} color="#FFFFFF" />
               </View>
-              <Text style={styles.successTitle}>Withdrawal Request Submitted! 🎉</Text>
+              <Text style={styles.successTitle}>Redemption Request Submitted! 🎉</Text>
               <Text style={styles.successDesc}>
-                Your withdrawal request for <Text style={{ fontWeight: '800' }}>₹{successWithdrawal.amount.toFixed(2)} {successWithdrawal.brand}</Text> has been submitted to Perkfy.
+                Your voucher redemption request for <Text style={{ fontWeight: '800' }}>₹{successWithdrawal.amount.toFixed(2)} {successWithdrawal.brand}</Text> has been submitted.
               </Text>
 
               <View style={styles.trustEtaBox}>
@@ -294,7 +294,7 @@ export default function WalletScreen({ navigation }: any) {
                   onPress={() => navigation.navigate('Activity')}
                   style={styles.trackBtn}
                 >
-                  <Text style={styles.trackBtnText}>Track in My Withdrawals</Text>
+                  <Text style={styles.trackBtnText}>Track in My Redemptions</Text>
                   <ArrowRight size={14} color="#FFFFFF" />
                 </TouchableOpacity>
                 <TouchableOpacity
@@ -311,10 +311,10 @@ export default function WalletScreen({ navigation }: any) {
               <View style={styles.sectionTitleRow}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                   <Gift size={18} color="#5B21B6" />
-                  <Text style={styles.sectionHeading}>Gift Card Withdrawal</Text>
+                  <Text style={styles.sectionHeading}>Voucher Redemption Catalog</Text>
                 </View>
                 <Text style={styles.sectionSubtitle}>
-                  Withdraw your points as instant brand digital gift vouchers ({ratio} Points = ₹1.00)
+                  Redeem your points for instant brand digital gift vouchers ({ratio} Points = ₹1.00)
                 </Text>
               </View>
 
@@ -472,12 +472,12 @@ export default function WalletScreen({ navigation }: any) {
                   <AlertCircle size={18} color="#D97706" style={{ marginTop: 2 }} />
                   <View style={{ flex: 1 }}>
                     <Text style={styles.alertTitleWarning}>
-                      Minimum Withdrawal is ₹{minRupees.toFixed(2)} ({minPoints} Points)
+                      Minimum Redemption is ₹{minRupees.toFixed(2)} ({minPoints} Points)
                     </Text>
                     <Text style={styles.alertDescWarning}>
                       {availablePoints < minPoints ? (
                         <>
-                          Your current balance is <Text style={{ fontWeight: '800' }}>{availablePoints} Pts</Text> (₹{availableRupees}). You need <Text style={{ fontWeight: '800' }}>{minPoints - availablePoints} more Pts</Text> to make a withdrawal.
+                          Your current balance is <Text style={{ fontWeight: '800' }}>{availablePoints} Pts</Text> (₹{availableRupees}). You need <Text style={{ fontWeight: '800' }}>{minPoints - availablePoints} more Pts</Text> to redeem.
                         </>
                       ) : (
                         <>Please enter an amount of at least ₹{minRupees.toFixed(2)} ({minPoints} Points).</>
@@ -494,7 +494,7 @@ export default function WalletScreen({ navigation }: any) {
                   <View style={{ flex: 1 }}>
                     <Text style={styles.alertTitleError}>Insufficient Points Balance!</Text>
                     <Text style={styles.alertDescError}>
-                      You have <Text style={{ fontWeight: '800' }}>{availablePoints} Pts</Text> (₹{availableRupees}). You need <Text style={{ fontWeight: '800' }}>{neededPoints} more Pts</Text> (₹{neededRupees}) to withdraw ₹{numRupees.toFixed(2)}.
+                      You have <Text style={{ fontWeight: '800' }}>{availablePoints} Pts</Text> (₹{availableRupees}). You need <Text style={{ fontWeight: '800' }}>{neededPoints} more Pts</Text> (₹{neededRupees}) to redeem ₹{numRupees.toFixed(2)}.
                     </Text>
                   </View>
                 </View>
@@ -532,11 +532,11 @@ export default function WalletScreen({ navigation }: any) {
                       <Gift size={18} color="#FFFFFF" />
                       <Text style={styles.submitBtnText}>
                         {isUnderMin
-                          ? `Minimum Withdrawal is ₹${minRupees.toFixed(2)} (${minPoints} Pts)`
+                          ? `Minimum Redemption is ₹${minRupees.toFixed(2)} (${minPoints} Pts)`
                           : isInsufficient
-                          ? `Need ${neededPoints} More Points to Withdraw`
+                          ? `Need ${neededPoints} More Points to Redeem`
                           : numRupees >= minRupees
-                          ? `Submit Withdrawal Request (₹${numRupees.toFixed(2)})`
+                          ? `Redeem Gift Voucher (₹${numRupees.toFixed(2)})`
                           : `Enter Amount (Min ₹${minRupees.toFixed(2)})`}
                       </Text>
                     </>

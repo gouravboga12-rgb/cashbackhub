@@ -85,16 +85,16 @@ export default function WithdrawScreen({ navigation }: any) {
         await refreshWallet();
         playNotificationAudio().catch(() => {});
         showInAppNotification(
-          'Withdrawal Submitted! 🎁',
+          'Redemption Submitted! 🎁',
           `Your request for ₹${numRupees} ${selectedBrand.provider} voucher has been placed.`
         );
         triggerPushNotification(
-          'Withdrawal Pending ⏳',
+          'Redemption Pending ⏳',
           `Your ₹${numRupees} redemption request has been submitted for verification.`
         );
         navigation.navigate('Activity');
       } else {
-        setErrorMsg(res.data?.message || 'Failed to submit withdrawal request.');
+        setErrorMsg(res.data?.message || 'Failed to submit redemption request.');
       }
     } catch (e: any) {
       setErrorMsg(e.response?.data?.message || 'Network error during redemption.');
@@ -217,7 +217,7 @@ export default function WithdrawScreen({ navigation }: any) {
         <View style={styles.trustBanner}>
           <ShieldCheck size={16} color="#7C3AED" />
           <Text style={styles.trustBannerText}>
-            Verified Payouts • Delivered instantly or within 24-48 business hours
+            Verified Digital Delivery • Delivered instantly or within 24-48 business hours
           </Text>
         </View>
       </ScrollView>

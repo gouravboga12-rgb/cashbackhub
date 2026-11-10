@@ -118,7 +118,7 @@ export default function WatchAdsScreen({ navigation }: any) {
         <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
           <ArrowLeft size={18} color="#1E293B" />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Rewarded Videos</Text>
+        <Text style={styles.headerTitle}>Bonus Video Perks</Text>
         <View style={styles.balancePill}>
           <Text style={styles.balanceText}>{(wallet?.available_points ?? 0).toLocaleString()} pts</Text>
         </View>
@@ -129,10 +129,10 @@ export default function WatchAdsScreen({ navigation }: any) {
           <Sparkles size={18} color="#15803D" />
           <View style={{ flex: 1 }}>
             <Text style={styles.infoBannerTitle}>
-              Earn Points with Rewarded Videos
+              Collect Daily Bonus Perks
             </Text>
             <Text style={styles.infoBannerText}>
-              Watch short rewarded videos to earn +{adRewardPoints} Points each.
+              Enjoy short sponsor clips to unlock +{adRewardPoints} Points each.
             </Text>
           </View>
           <View style={styles.limitPill}>

@@ -161,7 +161,7 @@ export default function MyWithdrawalsScreen({ navigation }: any) {
           <View style={styles.bannerTextWrap}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               <Gift size={22} color="#4ADE80" />
-              <Text style={styles.bannerTitle}>My Activity & Payouts</Text>
+              <Text style={styles.bannerTitle}>My Voucher Redemptions</Text>
             </View>
             <Text style={styles.bannerSubtitle}>
               Access fulfilled digital voucher codes, PINs, and downloaded cards
@@ -200,7 +200,7 @@ export default function MyWithdrawalsScreen({ navigation }: any) {
         ) : filtered.length === 0 ? (
           <View style={styles.emptyCard}>
             <Gift size={40} color="#CBD5E1" />
-            <Text style={styles.emptyTitle}>No withdrawal requests found</Text>
+            <Text style={styles.emptyTitle}>No redemption requests found</Text>
             <Text style={styles.emptySub}>
               Your gift card redemptions will appear here with full card codes once fulfilled.
             </Text>
