@@ -1414,6 +1414,7 @@ app.post('/api/v1/auth/complete-profile', authenticateToken, async (req, res) =>
 
     user.mobile = cleanMobile;
     if (name && name.trim()) user.name = name.trim();
+    await pgUpsertUser(user);
 
     if (referral_code && !user.referred_by) {
       const cleanRef = referral_code.trim().toUpperCase();
@@ -3950,23 +3951,27 @@ app.post('/api/v1/spin/play', authenticateToken, async (req, res) => {
   }
 
   // Deduct spin fee
-  const balanceBeforeEntry = wallet.available_points;
-  wallet.available_points -= costPerSpin;
-  wallet.updated_at = getISTTimestamp();
+  let spinFeeTx = null;
+  if (costPerSpin > 0) {
+    const balanceBeforeEntry = wallet.available_points;
+    wallet.available_points -= costPerSpin;
+    wallet.updated_at = getISTTimestamp();
 
-  db.wallet_transactions.unshift({
-    id: `tx_${Date.now()}_spin_cost`,
-    user_id: req.user.id,
-    user_name: req.user.name || 'User',
-    type: 'Spin Entry Fee',
-    points: -costPerSpin,
-    balance_before: balanceBeforeEntry,
-    balance_after: wallet.available_points,
-    reference_id: `SPIN-FEE-${Date.now()}`,
-    description: `Paid ${costPerSpin} points for Lucky Spin Wheel`,
-    status: 'Completed',
-    created_at: getISTTimestamp()
-  });
+    spinFeeTx = {
+      id: `tx_${Date.now()}_spin_cost`,
+      user_id: req.user.id,
+      user_name: req.user.name || 'User',
+      type: 'Spin Entry Fee',
+      points: -costPerSpin,
+      balance_before: balanceBeforeEntry,
+      balance_after: wallet.available_points,
+      reference_id: `SPIN-FEE-${Date.now()}`,
+      description: `Paid ${costPerSpin} points for Lucky Spin Wheel`,
+      status: 'Completed',
+      created_at: getISTTimestamp()
+    };
+    db.wallet_transactions.unshift(spinFeeTx);
+  }
 
   // Roll reset if needed
   db.spin_configurations.forEach(slice => {
@@ -4022,13 +4027,14 @@ app.post('/api/v1/spin/play', authenticateToken, async (req, res) => {
   });
 
   // Credit Wallet if reward > 0
+  let spinWinTx = null;
   if (rewardPoints > 0) {
     const balanceBeforeReward = wallet.available_points;
     wallet.available_points += rewardPoints;
-    wallet.total_earned += rewardPoints;
+    wallet.total_earned = (wallet.total_earned || 0) + rewardPoints;
     wallet.updated_at = getISTTimestamp();
 
-    db.wallet_transactions.unshift({
+    spinWinTx = {
       id: `tx_${Date.now()}_spin_win`,
       user_id: req.user.id,
       user_name: req.user.name || 'User',
@@ -4040,9 +4046,15 @@ app.post('/api/v1/spin/play', authenticateToken, async (req, res) => {
       description: `Won ${rewardPoints} points on Spin & Win!`,
       status: 'Completed',
       created_at: getISTTimestamp()
-    });
+    };
+    db.wallet_transactions.unshift(spinWinTx);
   }
 
+  if (spinFeeTx || spinWinTx) {
+    await pgUpsertWallet(wallet);
+    if (spinFeeTx) await pgInsertTransaction(spinFeeTx);
+    if (spinWinTx) await pgInsertTransaction(spinWinTx);
+  }
   await writeDb(db);
 
   recordActivity({
@@ -4246,7 +4258,7 @@ app.post('/api/v1/attendance/check-in', authenticateToken, async (req, res) => {
 
   const balanceBefore = wallet.available_points;
   wallet.available_points += rewardPoints;
-  wallet.total_earned += rewardPoints;
+  wallet.total_earned = (wallet.total_earned || 0) + rewardPoints;
   wallet.updated_at = getISTTimestamp();
 
   const tx = {
@@ -4264,6 +4276,8 @@ app.post('/api/v1/attendance/check-in', authenticateToken, async (req, res) => {
   };
   db.wallet_transactions.unshift(tx);
 
+  await pgUpsertWallet(wallet);
+  await pgInsertTransaction(tx);
   await writeDb(db);
 
   recordActivity({
@@ -4343,7 +4357,7 @@ app.post('/api/v1/social-connect/claim', authenticateToken, async (req, res) => 
 
   const balanceBefore = wallet.available_points || 0;
   wallet.available_points += rewardPoints;
-  wallet.total_earned += rewardPoints;
+  wallet.total_earned = (wallet.total_earned || 0) + rewardPoints;
   wallet.updated_at = getISTTimestamp();
 
   const platformDisplayName = {
@@ -4356,7 +4370,7 @@ app.post('/api/v1/social-connect/claim', authenticateToken, async (req, res) => 
 
   // Record wallet transaction
   if (!db.wallet_transactions) db.wallet_transactions = [];
-  db.wallet_transactions.unshift({
+  const socialTx = {
     id: `tx_${Date.now()}_social_${normalizedPlatform}`,
     user_id: req.user.id,
     user_name: req.user.name || 'User',
@@ -4368,7 +4382,8 @@ app.post('/api/v1/social-connect/claim', authenticateToken, async (req, res) => 
     description: `Followed Perkfy on ${platformDisplayName}`,
     status: 'Completed',
     created_at: getISTTimestamp()
-  });
+  };
+  db.wallet_transactions.unshift(socialTx);
 
   // Record completion permanently in db
   db.social_connects.push({
@@ -4381,6 +4396,8 @@ app.post('/api/v1/social-connect/claim', authenticateToken, async (req, res) => 
     created_at: getISTTimestamp()
   });
 
+  await pgUpsertWallet(wallet);
+  await pgInsertTransaction(socialTx);
   await writeDb(db);
 
   recordActivity({
@@ -4471,10 +4488,10 @@ app.post('/api/v1/ads/verify', authenticateToken, async (req, res) => {
   let wallet = findUserWallet(db, req.user);
   const balanceBefore = wallet.available_points;
   wallet.available_points += rewardPoints;
-  wallet.total_earned += rewardPoints;
+  wallet.total_earned = (wallet.total_earned || 0) + rewardPoints;
   wallet.updated_at = getISTTimestamp();
 
-  db.wallet_transactions.unshift({
+  const adTx = {
     id: `tx_${Date.now()}`,
     user_id: req.user.id,
     user_name: req.user.name || 'User',
@@ -4486,8 +4503,11 @@ app.post('/api/v1/ads/verify', authenticateToken, async (req, res) => {
     description: `Watched ad: ${ad.title}`,
     status: 'Completed',
     created_at: getISTTimestamp()
-  });
+  };
+  db.wallet_transactions.unshift(adTx);
 
+  await pgUpsertWallet(wallet);
+  await pgInsertTransaction(adTx);
   await writeDb(db);
 
   recordActivity({
@@ -4611,14 +4631,15 @@ app.post('/api/v1/dice/roll', authenticateToken, async (req, res) => {
 
   // Credit user wallet if points > 0
   let wallet = findUserWallet(db, req.user);
+  let diceTx = null;
   if (rewardPoints > 0) {
     const balanceBefore = wallet.available_points;
     wallet.available_points += rewardPoints;
-    wallet.total_earned += rewardPoints;
+    wallet.total_earned = (wallet.total_earned || 0) + rewardPoints;
     wallet.updated_at = getISTTimestamp();
 
     if (!db.wallet_transactions) db.wallet_transactions = [];
-    db.wallet_transactions.unshift({
+    diceTx = {
       id: `tx_${Date.now()}_dice`,
       user_id: req.user.id,
       user_name: req.user.name || 'User',
@@ -4630,7 +4651,8 @@ app.post('/api/v1/dice/roll', authenticateToken, async (req, res) => {
       description: `Rolled Face ${winningFace.face} in Dice Game (+${rewardPoints} pts)`,
       status: 'Completed',
       created_at: getISTTimestamp()
-    });
+    };
+    db.wallet_transactions.unshift(diceTx);
 
     recordActivity({
       user_id: req.user.id,
@@ -4653,6 +4675,10 @@ app.post('/api/v1/dice/roll', authenticateToken, async (req, res) => {
     });
   }
 
+  if (rewardPoints > 0) {
+    await pgUpsertWallet(wallet);
+    if (diceTx) await pgInsertTransaction(diceTx);
+  }
   await writeDb(db);
 
   if (rewardPoints > 0) {
@@ -4941,31 +4967,39 @@ app.post('/api/v1/mystery-box/open', authenticateToken, async (req, res) => {
   let wallet = findUserWallet(db, req.user);
   if (!wallet) {
     wallet = {
+      id: `wal_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
       user_id: req.user.id,
       available_points: 0,
-      total_earned_points: 0,
-      transactions: []
+      total_earned: 0,
+      total_redeemed: 0,
+      updated_at: getISTTimestamp()
     };
     if (!db.wallets) db.wallets = [];
     db.wallets.push(wallet);
   }
 
+  let mbTx = null;
   if (rewardPoints > 0) {
-    wallet.available_points = (wallet.available_points || 0) + rewardPoints;
-    wallet.total_earned_points = (wallet.total_earned_points || 0) + rewardPoints;
-    wallet.updated_at = new Date().toISOString();
+    const balanceBefore = wallet.available_points || 0;
+    wallet.available_points = balanceBefore + rewardPoints;
+    wallet.total_earned = (wallet.total_earned || 0) + rewardPoints;
+    wallet.updated_at = getISTTimestamp();
 
-    if (!Array.isArray(wallet.transactions)) wallet.transactions = [];
-    wallet.transactions.unshift({
+    if (!db.wallet_transactions) db.wallet_transactions = [];
+    mbTx = {
       id: `tx_${Date.now()}_mb`,
-      amount_points: rewardPoints,
+      user_id: req.user.id,
+      user_name: req.user.name || 'User',
       type: 'Mystery Box Reward',
-      direction: 'credit',
-      status: 'completed',
+      points: rewardPoints,
+      balance_before: balanceBefore,
+      balance_after: wallet.available_points,
       reference_id: `MB-${Date.now()}`,
       description: `Opened Daily Mystery Box (+${rewardPoints} pts)`,
-      created_at: new Date().toISOString()
-    });
+      status: 'Completed',
+      created_at: getISTTimestamp()
+    };
+    db.wallet_transactions.unshift(mbTx);
   }
 
   // Save claim
@@ -4983,18 +5017,23 @@ app.post('/api/v1/mystery-box/open', authenticateToken, async (req, res) => {
   if (!db.mystery_box_claims) db.mystery_box_claims = [];
   db.mystery_box_claims.unshift(claimRecord);
 
+  if (rewardPoints > 0) {
+    await pgUpsertWallet(wallet);
+    if (mbTx) await pgInsertTransaction(mbTx);
+  }
+
   // Activity & Notification
-  if (!db.activities) db.activities = [];
-  db.activities.unshift({
-    id: `act_${Date.now()}_mb`,
+  recordActivity({
     user_id: req.user.id,
+    user_name: req.user.name || 'User',
+    user_email: req.user.email || '',
     type: 'mystery_box',
     title: 'Daily Mystery Box Opened',
     points: rewardPoints,
-    created_at: new Date().toISOString()
+    details: `Opened Mystery Box (${tierLabel})`
   });
 
-  writeDb(db);
+  await writeDb(db);
 
   if (rewardPoints > 0) {
     createNotification(req.user.id, '🎁 Mystery Box Opened!', `You opened the Mystery Box and won +${rewardPoints} Points!`, 'mystery_box').catch(() => {});

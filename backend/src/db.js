@@ -29,8 +29,10 @@ function getISTDateString(offsetMs = 0) {
 
 // Live in-memory cache synchronized with PostgreSQL cloud and data.json
 let memoryDbCache = null;
+let hasHydratedFromPostgres = false;
 
-async function syncFromPostgres() {
+async function syncFromPostgres(force = false) {
+  if (hasHydratedFromPostgres && memoryDbCache && !force) return memoryDbCache;
   if (!pg || !pg.query) return null;
   try {
     const [usersRes, walletsRes, txsRes, settingsRes, stateRes, notifsRes] = await Promise.all([
@@ -80,8 +82,7 @@ async function syncFromPostgres() {
     }
 
     memoryDbCache = baseData;
-    try { fs.writeFileSync(tmpDataFilePath, JSON.stringify(baseData, null, 2), 'utf8'); } catch (e) {}
-    try { fs.writeFileSync(dataFilePath, JSON.stringify(baseData, null, 2), 'utf8'); } catch (e) {}
+    hasHydratedFromPostgres = true;
     return memoryDbCache;
   } catch (err) {
     return null;
