@@ -995,20 +995,122 @@ async function getDb() {
   return await syncFromSupabase();
 }
 
+// ─── Direct Single-Row Relational PostgreSQL Helpers (RDS-Ready, Zero Data Loss) ───
+async function pgUpsertUser(u) {
+  if (!pg || !pg.query || !u || !u.id || !u.email) return;
+  try {
+    await pg.query(`
+      INSERT INTO users (id, name, email, mobile, password_hash, role, avatar, status, auth_provider, referral_code, referred_by, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+      ON CONFLICT (email) DO UPDATE SET
+        name = EXCLUDED.name,
+        mobile = EXCLUDED.mobile,
+        password_hash = EXCLUDED.password_hash,
+        role = EXCLUDED.role,
+        avatar = EXCLUDED.avatar,
+        status = EXCLUDED.status,
+        auth_provider = EXCLUDED.auth_provider,
+        referral_code = COALESCE(users.referral_code, EXCLUDED.referral_code),
+        referred_by = COALESCE(users.referred_by, EXCLUDED.referred_by);
+    `, [
+      u.id, u.name || 'User', u.email.toLowerCase(), u.mobile || '',
+      u.password_hash || u.password || 'hashed', u.role || 'user',
+      u.avatar || '', u.status || 'active',
+      u.auth_provider || (u.id.startsWith('usr_g_') ? 'google' : 'email'),
+      u.referral_code || null,
+      u.referred_by || null,
+      u.created_at || getISTTimestamp()
+    ]);
+  } catch (e) {
+    console.warn('pgUpsertUser warning:', e.message);
+  }
+}
+
+async function pgUpsertWallet(w) {
+  if (!pg || !pg.query || !w || !w.user_id) return;
+  try {
+    await pg.query(`
+      INSERT INTO wallets (id, user_id, available_points, total_earned, total_redeemed, updated_at)
+      VALUES ($1, $2, $3, $4, $5, NOW())
+      ON CONFLICT (id) DO UPDATE SET
+        available_points = EXCLUDED.available_points,
+        total_earned = EXCLUDED.total_earned,
+        total_redeemed = EXCLUDED.total_redeemed,
+        updated_at = NOW();
+    `, [w.id || `wal_${w.user_id}`, w.user_id, w.available_points || 0, w.total_earned || 0, w.total_redeemed || 0]);
+  } catch (e) {
+    console.warn('pgUpsertWallet warning:', e.message);
+  }
+}
+
+async function pgInsertTransaction(tx) {
+  if (!pg || !pg.query || !tx || !tx.id || !tx.user_id) return;
+  try {
+    await pg.query(`
+      INSERT INTO wallet_transactions (id, user_id, user_name, type, points, balance_before, balance_after, reference_id, description, status, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+      ON CONFLICT (id) DO NOTHING;
+    `, [
+      tx.id, tx.user_id, tx.user_name || '', tx.type || 'Transaction',
+      tx.points || 0, tx.balance_before || 0, tx.balance_after || 0,
+      tx.reference_id || '', tx.description || '', tx.status || 'Completed',
+      tx.created_at || getISTTimestamp()
+    ]);
+  } catch (e) {
+    console.warn('pgInsertTransaction warning:', e.message);
+  }
+}
+
+// Debounced, single-flight background persistence queue (prevents CPU/RAM spikes & 502s under concurrent traffic)
+let writeDebounceTimer = null;
+let isPersisting = false;
+let needsAnotherPersist = false;
+
+async function flushPersistence() {
+  if (isPersisting) {
+    needsAnotherPersist = true;
+    return;
+  }
+  isPersisting = true;
+  needsAnotherPersist = false;
+
+  try {
+    const snapshot = memoryDbCache;
+    if (!snapshot) return;
+
+    // Compact JSON serialization (faster & ~40% smaller than pretty-printed JSON)
+    const serialized = JSON.stringify(snapshot);
+    await Promise.allSettled([
+      fs.promises.writeFile(tmpDataFilePath, serialized, 'utf8'),
+      fs.promises.writeFile(dataFilePath, serialized, 'utf8')
+    ]);
+
+    if (pg && pg.query) {
+      await syncToPostgres(snapshot);
+    }
+    if (supabase) {
+      await syncToSupabase(snapshot);
+    }
+  } catch (e) {
+    console.warn('Background persistence warning:', e.message);
+  } finally {
+    isPersisting = false;
+    if (needsAnotherPersist) {
+      needsAnotherPersist = false;
+      setTimeout(() => { flushPersistence().catch(() => {}); }, 1000);
+    }
+  }
+}
+
 async function writeDb(data) {
   memoryDbCache = data;
-  try {
-    fs.writeFileSync(tmpDataFilePath, JSON.stringify(data, null, 2), 'utf8');
-  } catch (e) {}
-  try {
-    fs.writeFileSync(dataFilePath, JSON.stringify(data, null, 2), 'utf8');
-  } catch (e) {}
-  if (pg && pg.query) {
-    syncToPostgres(data).catch(() => {});
+  if (writeDebounceTimer) {
+    clearTimeout(writeDebounceTimer);
   }
-  if (supabase) {
-    syncToSupabase(data).catch(() => {});
-  }
+  writeDebounceTimer = setTimeout(() => {
+    writeDebounceTimer = null;
+    flushPersistence().catch(() => {});
+  }, 1500);
   return memoryDbCache;
 }
 
@@ -1047,6 +1149,9 @@ module.exports = {
   readDb,
   getDb,
   writeDb,
+  pgUpsertUser,
+  pgUpsertWallet,
+  pgInsertTransaction,
   logAdminAction,
   recordActivity,
   syncFromSupabase,

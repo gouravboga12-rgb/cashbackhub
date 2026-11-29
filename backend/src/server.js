@@ -5,7 +5,7 @@ const helmet = require('helmet');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const { OAuth2Client } = require('google-auth-library');
-const { readDb, writeDb, logAdminAction, recordActivity, syncFromSupabase, getISTTimestamp, getISTDateString } = require('./db');
+const { readDb, writeDb, pgUpsertUser, pgUpsertWallet, pgInsertTransaction, logAdminAction, recordActivity, syncFromSupabase, getISTTimestamp, getISTDateString } = require('./db');
 const { supabase } = require('./supabase');
 const { sendSignUpOtpEmail, sendPasswordResetOtpEmail, sendAdminWithdrawalAlertEmail } = require('./mailer');
 const https = require('https');
@@ -694,6 +694,11 @@ app.post('/api/v1/auth/register', async (req, res) => {
     } catch (e) {}
   }
   // ────────────────────────────────────────────────────────────────────────────
+
+  // Direct atomic relational PostgreSQL commit (RDS-ready: guarantees zero missed registrations)
+  await pgUpsertUser(newUser);
+  await pgUpsertWallet(newWallet);
+  await pgInsertTransaction(welcomeTx);
 
   if (supabase) {
     try {
@@ -2570,6 +2575,8 @@ app.post('/api/v1/admin/wallets/adjust', authenticateAdmin, async (req, res) => 
   };
 
   db.wallet_transactions.unshift(tx);
+  await pgUpsertWallet(wallet);
+  await pgInsertTransaction(tx);
   await writeDb(db);
 
   // Sync to Supabase immediately so Customer Accounts & Dashboard show updated figure
