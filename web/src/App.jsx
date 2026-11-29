@@ -19,6 +19,8 @@ import AdminLogin from './pages/Admin/AdminLogin';
 import AdminDashboard from './pages/Admin/AdminDashboard';
 import AdminGiftCards from './pages/Admin/AdminGiftCards';
 import AdminUsers from './pages/Admin/AdminUsers';
+import AdminReferrals from './pages/Admin/AdminReferrals';
+import AdminReferralRedemptions from './pages/Admin/AdminReferralRedemptions';
 import AdminAttendance from './pages/Admin/AdminAttendance';
 import AdminWallets from './pages/Admin/AdminWallets';
 import AdminSpinWheel from './pages/Admin/AdminSpinWheel';
@@ -371,6 +373,26 @@ function AppContent() {
             <AdminAuthGuard>
               <AdminLayout>
                 <AdminActivities />
+              </AdminLayout>
+            </AdminAuthGuard>
+          }
+        />
+        <Route
+          path="/admin/referrals"
+          element={
+            <AdminAuthGuard>
+              <AdminLayout>
+                <AdminReferrals />
+              </AdminLayout>
+            </AdminAuthGuard>
+          }
+        />
+        <Route
+          path="/admin/referral-redemptions"
+          element={
+            <AdminAuthGuard>
+              <AdminLayout>
+                <AdminReferralRedemptions />
               </AdminLayout>
             </AdminAuthGuard>
           }

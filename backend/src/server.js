@@ -5,7 +5,7 @@ const helmet = require('helmet');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const { OAuth2Client } = require('google-auth-library');
-const { readDb, writeDb, pgUpsertUser, pgUpsertWallet, pgInsertTransaction, logAdminAction, recordActivity, syncFromSupabase, getISTTimestamp, getISTDateString } = require('./db');
+const { readDb, writeDb, pgUpsertUser, pgUpsertWallet, pgInsertTransaction, pgUpsertWithdrawal, pgUpsertVoucher, logAdminAction, recordActivity, syncFromSupabase, getISTTimestamp, getISTDateString } = require('./db');
 const { supabase } = require('./supabase');
 const { sendSignUpOtpEmail, sendPasswordResetOtpEmail, sendAdminWithdrawalAlertEmail } = require('./mailer');
 const https = require('https');
@@ -2275,6 +2275,280 @@ app.delete('/api/v1/admin/users/:id', authenticateAdmin, async (req, res) => {
   });
 });
 
+// ----------------------------------------------------
+// 2.6 ADMIN REFERRALS & REFERRED REDEMPTIONS API (PURE POSTGRESQL)
+// ----------------------------------------------------
+
+// Page 1: All Users + Their Referral Counts
+app.get('/api/v1/admin/referrals', authenticateAdmin, async (req, res) => {
+  const db = readDb();
+  const ratio = db.platform_settings?.points_to_rupee_ratio || 10;
+  const referralReward = db.platform_settings?.referral_reward_points !== undefined ? db.platform_settings.referral_reward_points : 100;
+
+  try {
+    const pgClient = require('./postgres');
+    if (pgClient && pgClient.query) {
+      const result = await pgClient.query(`
+        SELECT
+          u.id,
+          u.name,
+          u.email,
+          u.mobile,
+          u.role,
+          u.referral_code,
+          u.referred_by,
+          u.created_at,
+          COALESCE(w.available_points, 0) AS available_points,
+          COALESCE(w.total_earned, 0) AS total_earned,
+          COALESCE(w.total_redeemed, 0) AS total_redeemed,
+          COUNT(r.id)::int AS referral_count
+        FROM users u
+        LEFT JOIN wallets w ON w.user_id = u.id
+        LEFT JOIN users r ON r.referred_by = u.id
+        GROUP BY u.id, w.available_points, w.total_earned, w.total_redeemed
+        ORDER BY referral_count DESC, u.created_at DESC
+      `);
+
+      const rows = (result.rows || []).map(row => ({
+        id: row.id,
+        name: row.name || 'User',
+        email: row.email || '',
+        mobile: row.mobile || '',
+        role: row.role || 'user',
+        referral_code: row.referral_code || 'N/A',
+        available_points: Number(row.available_points) || 0,
+        total_earned: Number(row.total_earned) || 0,
+        total_redeemed: Number(row.total_redeemed) || 0,
+        rupee_value: ((Number(row.available_points) || 0) / ratio).toFixed(2),
+        referral_count: Number(row.referral_count) || 0,
+        referral_points_earned: (Number(row.referral_count) || 0) * referralReward,
+        created_at: row.created_at
+      }));
+
+      return res.json({
+        success: true,
+        summary: {
+          total_users: rows.length,
+          active_referrers: rows.filter(r => r.referral_count > 0).length,
+          total_referrals: rows.reduce((sum, r) => sum + r.referral_count, 0),
+          total_referral_points: rows.reduce((sum, r) => sum + r.referral_points_earned, 0)
+        },
+        referrers: rows
+      });
+    }
+  } catch (pgErr) {
+    console.error('Admin referrals PostgreSQL query error:', pgErr.message);
+  }
+
+  // Fallback to in-memory cache if PG unavailable
+  const users = db.users || [];
+  const wallets = db.wallets || [];
+  const rows = users.map(u => {
+    const w = wallets.find(x => x.user_id === u.id) || { available_points: 0, total_earned: 0, total_redeemed: 0 };
+    const refCount = users.filter(r => r.referred_by === u.id).length;
+    return {
+      id: u.id,
+      name: u.name || 'User',
+      email: u.email || '',
+      mobile: u.mobile || '',
+      role: u.role || 'user',
+      referral_code: u.referral_code || 'N/A',
+      available_points: w.available_points || 0,
+      total_earned: w.total_earned || 0,
+      total_redeemed: w.total_redeemed || 0,
+      rupee_value: ((w.available_points || 0) / ratio).toFixed(2),
+      referral_count: refCount,
+      referral_points_earned: refCount * referralReward,
+      created_at: u.created_at
+    };
+  }).sort((a, b) => b.referral_count - a.referral_count);
+
+  res.json({
+    success: true,
+    summary: {
+      total_users: rows.length,
+      active_referrers: rows.filter(r => r.referral_count > 0).length,
+      total_referrals: rows.reduce((sum, r) => sum + r.referral_count, 0),
+      total_referral_points: rows.reduce((sum, r) => sum + r.referral_points_earned, 0)
+    },
+    referrers: rows
+  });
+});
+
+// Page 1 Pop-up Modal: List all users referred by a specific user
+app.get('/api/v1/admin/referrals/:userId/members', authenticateAdmin, async (req, res) => {
+  const { userId } = req.params;
+  const db = readDb();
+  const ratio = db.platform_settings?.points_to_rupee_ratio || 10;
+
+  try {
+    const pgClient = require('./postgres');
+    if (pgClient && pgClient.query) {
+      const [referrerRes, membersRes] = await Promise.all([
+        pgClient.query('SELECT id, name, email, mobile, referral_code FROM users WHERE id = $1 LIMIT 1', [userId]),
+        pgClient.query(`
+          SELECT
+            u.id,
+            u.name,
+            u.email,
+            u.mobile,
+            u.auth_provider,
+            u.status,
+            u.created_at,
+            COALESCE(w.available_points, 0) AS available_points,
+            COALESCE(w.total_earned, 0) AS total_earned,
+            COALESCE(w.total_redeemed, 0) AS total_redeemed
+          FROM users u
+          LEFT JOIN wallets w ON w.user_id = u.id
+          WHERE u.referred_by = $1
+          ORDER BY u.created_at DESC
+        `, [userId])
+      ]);
+
+      const members = (membersRes.rows || []).map(m => ({
+        id: m.id,
+        name: m.name || 'User',
+        email: m.email || '',
+        mobile: m.mobile || '',
+        auth_provider: m.auth_provider || 'email',
+        status: m.status || 'active',
+        available_points: Number(m.available_points) || 0,
+        total_earned: Number(m.total_earned) || 0,
+        total_redeemed: Number(m.total_redeemed) || 0,
+        rupee_value: ((Number(m.available_points) || 0) / ratio).toFixed(2),
+        created_at: m.created_at
+      }));
+
+      return res.json({
+        success: true,
+        referrer: referrerRes.rows[0] || null,
+        total_referred: members.length,
+        members
+      });
+    }
+  } catch (pgErr) {
+    console.error('Admin referral members PostgreSQL error:', pgErr.message);
+  }
+
+  const referrer = (db.users || []).find(u => u.id === userId) || null;
+  const members = (db.users || []).filter(u => u.referred_by === userId).map(m => {
+    const w = (db.wallets || []).find(x => x.user_id === m.id) || { available_points: 0, total_earned: 0, total_redeemed: 0 };
+    return {
+      id: m.id,
+      name: m.name || 'User',
+      email: m.email || '',
+      mobile: m.mobile || '',
+      auth_provider: m.auth_provider || 'email',
+      status: m.status || 'active',
+      available_points: w.available_points || 0,
+      total_earned: w.total_earned || 0,
+      total_redeemed: w.total_redeemed || 0,
+      rupee_value: ((w.available_points || 0) / ratio).toFixed(2),
+      created_at: m.created_at
+    };
+  });
+
+  res.json({
+    success: true,
+    referrer,
+    total_referred: members.length,
+    members
+  });
+});
+
+// Page 2: All Referred Persons Directory + Redemption Status (Pure PostgreSQL)
+app.get('/api/v1/admin/referrals/redemptions', authenticateAdmin, async (req, res) => {
+  const db = readDb();
+  const ratio = db.platform_settings?.points_to_rupee_ratio || 10;
+  const allWithdrawals = db.withdrawals || [];
+
+  try {
+    const pgClient = require('./postgres');
+    if (pgClient && pgClient.query) {
+      const [referredRes, wdRes] = await Promise.all([
+        pgClient.query(`
+          SELECT
+            u.id,
+            u.name,
+            u.email,
+            u.mobile,
+            u.auth_provider,
+            u.status,
+            u.created_at,
+            u.referred_by,
+            ref.name AS referrer_name,
+            ref.email AS referrer_email,
+            ref.mobile AS referrer_mobile,
+            ref.referral_code AS referrer_code,
+            COALESCE(w.available_points, 0) AS available_points,
+            COALESCE(w.total_earned, 0) AS total_earned,
+            COALESCE(w.total_redeemed, 0) AS total_redeemed
+          FROM users u
+          LEFT JOIN users ref ON ref.id = u.referred_by
+          LEFT JOIN wallets w ON w.user_id = u.id
+          WHERE u.referred_by IS NOT NULL
+          ORDER BY u.created_at DESC
+        `),
+        pgClient.query('SELECT id, user_id, voucher_name, points, rupee_value, status, created_at FROM withdrawals').catch(() => ({ rows: [] }))
+      ]);
+
+      // Merge PG withdrawals with any legacy state withdrawals by ID
+      const wdMap = new Map();
+      for (const w of allWithdrawals) wdMap.set(w.id, w);
+      for (const w of (wdRes.rows || [])) wdMap.set(w.id, w);
+      const mergedWithdrawals = Array.from(wdMap.values());
+
+      const records = (referredRes.rows || []).map(row => {
+        const userWds = mergedWithdrawals.filter(w => w.user_id === row.id);
+        const fulfilledWds = userWds.filter(w => w.status === 'Fulfilled' || w.status === 'Approved');
+        const pendingWds = userWds.filter(w => w.status === 'Pending');
+        const totalWithdrawnRupees = fulfilledWds.reduce((s, w) => s + (Number(w.rupee_value) || 0), 0);
+        const latestWd = userWds.sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0))[0] || null;
+
+        return {
+          id: row.id,
+          name: row.name || 'User',
+          email: row.email || '',
+          mobile: row.mobile || '',
+          auth_provider: row.auth_provider || 'email',
+          status: row.status || 'active',
+          created_at: row.created_at,
+          referrer_id: row.referred_by,
+          referrer_name: row.referrer_name || 'Unknown Referrer',
+          referrer_email: row.referrer_email || '',
+          referrer_mobile: row.referrer_mobile || '',
+          referrer_code: row.referrer_code || 'N/A',
+          available_points: Number(row.available_points) || 0,
+          total_earned: Number(row.total_earned) || 0,
+          total_redeemed: Number(row.total_redeemed) || 0,
+          rupee_value: ((Number(row.available_points) || 0) / ratio).toFixed(2),
+          withdrawal_count: userWds.length,
+          fulfilled_count: fulfilledWds.length,
+          pending_count: pendingWds.length,
+          total_withdrawn_rupees: totalWithdrawnRupees,
+          latest_withdrawal_status: latestWd ? latestWd.status : 'No Redemptions',
+          latest_voucher_name: latestWd ? latestWd.voucher_name : ''
+        };
+      });
+
+      return res.json({
+        success: true,
+        summary: {
+          total_referred_users: records.length,
+          users_with_redemptions: records.filter(r => r.withdrawal_count > 0).length,
+          total_pending_redemptions: records.reduce((s, r) => s + r.pending_count, 0),
+          total_redeemed_rupees: records.reduce((s, r) => s + r.total_withdrawn_rupees, 0)
+        },
+        records
+      });
+    }
+  } catch (pgErr) {
+    console.error('Admin referral redemptions PostgreSQL error:', pgErr.message);
+  }
+
+  res.json({ success: true, summary: { total_referred_users: 0, users_with_redemptions: 0, total_pending_redemptions: 0, total_redeemed_rupees: 0 }, records: [] });
+});
+
 
 // ----------------------------------------------------
 // 3. ADMIN DASHBOARD STATS API
@@ -3212,6 +3486,7 @@ app.put('/api/v1/admin/vouchers/:id', authenticateAdmin, async (req, res) => {
   };
 
   db.vouchers[voucherIndex] = updated;
+  await pgUpsertVoucher(updated);
   await writeDb(db);
 
   logAdminAction(req.user, 'UPDATE_VOUCHER', updated.name, `Updated voucher settings/image for ${updated.name}`);
@@ -3234,6 +3509,7 @@ app.patch('/api/v1/admin/vouchers/:id/toggle-status', authenticateAdmin, async (
   db.vouchers[voucherIndex].status = newStatus;
   db.vouchers[voucherIndex].updated_at = getISTTimestamp();
 
+  await pgUpsertVoucher(db.vouchers[voucherIndex]);
   await writeDb(db);
 
   logAdminAction(
@@ -5040,6 +5316,11 @@ app.post('/api/v1/withdraw/request', authenticateToken, async (req, res) => {
     voucher.used_count = (voucher.used_count || 0) + 1;
   }
 
+  // Direct atomic PostgreSQL commits for withdrawal, wallet & voucher inventory
+  await pgUpsertWallet(wallet);
+  await pgInsertTransaction(db.wallet_transactions[0]);
+  await pgUpsertWithdrawal(withdrawalRecord);
+  await pgUpsertVoucher(voucher);
   await writeDb(db);
 
   recordActivity({

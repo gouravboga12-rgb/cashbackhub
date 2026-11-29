@@ -17,7 +17,9 @@ import {
   Database,
   Sparkles,
   Dices,
-  Tv
+  Tv,
+  UserPlus,
+  Award
 } from 'lucide-react';
 
 export default function AdminLayout({ children }) {
@@ -54,6 +56,8 @@ export default function AdminLayout({ children }) {
     { to: '/admin/dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { to: '/admin/gift-cards', label: 'Gift Card Management', icon: Gift },
     { to: '/admin/users', label: 'Customer Accounts', icon: Users },
+    { to: '/admin/referrals', label: 'User Referrals', icon: UserPlus },
+    { to: '/admin/referral-redemptions', label: 'Referred Redemptions', icon: Award },
     { to: '/admin/attendance', label: 'Daily Attendance', icon: CalendarCheck2 },
     { to: '/admin/wallets', label: 'Wallets & Vouchers', icon: Wallet },
     { to: '/admin/spin-wheel', label: 'Spin Wheel Engine', icon: Disc },
@@ -67,6 +71,8 @@ export default function AdminLayout({ children }) {
   const currentRouteName = () => {
     const p = location.pathname;
     if (p.includes('gift-cards')) return 'Gift Card Withdrawal & Delivery Management';
+    if (p.includes('referral-redemptions')) return 'Referred Members & Redemptions';
+    if (p.includes('referrals')) return 'User Referrals Overview';
     if (p.includes('users')) return 'Customer Accounts & Profiles';
     if (p.includes('attendance')) return 'Daily Attendance';
     if (p.includes('wallets')) return 'Wallet & Voucher Inventory';

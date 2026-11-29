@@ -1014,6 +1014,71 @@ async function pgInsertTransaction(tx) {
   }
 }
 
+async function pgInsertActivity(act) {
+  if (!pg || !pg.query || !act || !act.id) return;
+  try {
+    await pg.query(`
+      INSERT INTO activities (id, user_id, user_name, user_email, type, title, points, status, details, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      ON CONFLICT (id) DO NOTHING;
+    `, [
+      act.id, act.user_id || null, act.user_name || '', act.user_email || '',
+      act.type || 'general', act.title || 'Activity', act.points || 0,
+      act.status || 'completed', act.details || '', act.created_at || getISTTimestamp()
+    ]);
+  } catch (e) {
+    console.warn('pgInsertActivity warning:', e.message);
+  }
+}
+
+async function pgUpsertWithdrawal(w) {
+  if (!pg || !pg.query || !w || !w.id || !w.user_id) return;
+  try {
+    await pg.query(`
+      INSERT INTO withdrawals (id, user_id, user_name, voucher_id, voucher_name, points, rupee_value, reference_id, status, user_details, admin_notes, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+      ON CONFLICT (id) DO UPDATE SET
+        status = EXCLUDED.status,
+        admin_notes = EXCLUDED.admin_notes;
+    `, [
+      w.id, w.user_id, w.user_name || '', w.voucher_id || '', w.voucher_name || '',
+      w.points || 0, w.rupee_value || 0, w.reference_id || '', w.status || 'Pending',
+      JSON.stringify(w.user_details || {}), w.admin_notes || '', w.created_at || getISTTimestamp()
+    ]);
+  } catch (e) {
+    console.warn('pgUpsertWithdrawal warning:', e.message);
+  }
+}
+
+async function pgUpsertVoucher(v) {
+  if (!pg || !pg.query || !v || !v.id || !v.name) return;
+  try {
+    await pg.query(`
+      INSERT INTO vouchers (id, name, provider, category, description, logo, minimum_points, denominations, inventory_count, used_count, status, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+      ON CONFLICT (id) DO UPDATE SET
+        name = EXCLUDED.name,
+        provider = EXCLUDED.provider,
+        category = EXCLUDED.category,
+        description = EXCLUDED.description,
+        logo = EXCLUDED.logo,
+        minimum_points = EXCLUDED.minimum_points,
+        denominations = EXCLUDED.denominations,
+        inventory_count = EXCLUDED.inventory_count,
+        used_count = EXCLUDED.used_count,
+        status = EXCLUDED.status;
+    `, [
+      v.id, v.name, v.provider || '', v.category || 'Shopping', v.description || '',
+      v.image_url || v.logo || '🎁', v.minimum_points || 100,
+      JSON.stringify(Array.isArray(v.denominations) ? v.denominations : [100, 200, 500, 1000, 2500, 5000]),
+      v.inventory_count || 0, v.used_count || 0, v.status || 'active',
+      v.created_at || getISTTimestamp()
+    ]);
+  } catch (e) {
+    console.warn('pgUpsertVoucher warning:', e.message);
+  }
+}
+
 // Debounced, single-flight background persistence queue (prevents CPU/RAM spikes & 502s under concurrent traffic)
 let writeDebounceTimer = null;
 let isPersisting = false;
@@ -1031,12 +1096,12 @@ async function flushPersistence() {
     const snapshot = memoryDbCache;
     if (!snapshot) return;
 
-    // Compact JSON serialization written once asynchronously (no duplicate /tmp write)
-    const serialized = JSON.stringify(snapshot);
-    await fs.promises.writeFile(dataFilePath, serialized, 'utf8').catch(() => {});
-
+    // Pure PostgreSQL / RDS mode: skip local JSON disk writes when PostgreSQL is active!
     if (pg && pg.query) {
       await syncToPostgres(snapshot);
+    } else {
+      const serialized = JSON.stringify(snapshot);
+      await fs.promises.writeFile(dataFilePath, serialized, 'utf8').catch(() => {});
     }
     if (supabase) {
       await syncToSupabase(snapshot);
@@ -1091,6 +1156,7 @@ function recordActivity(activity) {
     ...activity
   };
   db.activities.unshift(act);
+  pgInsertActivity(act).catch(() => {});
   writeDb(db).catch(() => {});
   return act;
 }
@@ -1102,6 +1168,9 @@ module.exports = {
   pgUpsertUser,
   pgUpsertWallet,
   pgInsertTransaction,
+  pgInsertActivity,
+  pgUpsertWithdrawal,
+  pgUpsertVoucher,
   logAdminAction,
   recordActivity,
   syncFromSupabase,
