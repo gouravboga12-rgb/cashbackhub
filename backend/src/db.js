@@ -96,12 +96,23 @@ async function syncToPostgres(data) {
       [JSON.stringify(data)]
     );
 
-    // Sync only recently modified wallets (top 15 by updated_at) so spin/dice/attendance balances stay 100% in sync without O(N) full-table loops
+    // Sync recently created users first so wallet FK constraints always succeed
+    if (data.users && Array.isArray(data.users) && data.users.length > 0) {
+      const recentUsers = [...data.users]
+        .filter(u => u && u.id && u.email)
+        .sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime())
+        .slice(0, 20);
+      for (const u of recentUsers) {
+        await pgUpsertUser(u);
+      }
+    }
+
+    // Sync only recently modified wallets (top 25 by updated_at) so spin/dice/attendance balances stay 100% in sync without O(N) full-table loops
     if (data.wallets && Array.isArray(data.wallets) && data.wallets.length > 0) {
       const recentWallets = [...data.wallets]
         .filter(w => w && w.user_id)
         .sort((a, b) => new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime())
-        .slice(0, 15);
+        .slice(0, 25);
       for (const w of recentWallets) {
         await pgUpsertWallet(w);
       }

@@ -682,6 +682,8 @@ app.post('/api/v1/auth/register', async (req, res) => {
         created_at: getISTTimestamp()
       };
       db.wallet_transactions.unshift(referralTx);
+      await pgUpsertWallet(referrerWallet);
+      await pgInsertTransaction(referralTx);
       if (supabase) {
         try {
           await supabase.from('wallets').upsert([referrerWallet], { onConflict: 'id' });
@@ -1329,6 +1331,11 @@ app.post('/api/v1/auth/google', async (req, res) => {
       db.wallets.push(newWallet);
       db.wallet_transactions.push(welcomeTx);
 
+      // Direct atomic relational PostgreSQL commit for Google Sign-In users
+      await pgUpsertUser(user);
+      await pgUpsertWallet(newWallet);
+      await pgInsertTransaction(welcomeTx);
+
       if (supabase) {
         try {
           await supabase.from('users').upsert([user], { onConflict: 'id' });
@@ -1453,6 +1460,13 @@ app.post('/api/v1/auth/complete-profile', authenticateToken, async (req, res) =>
         };
         if (!db.wallet_transactions) db.wallet_transactions = [];
         db.wallet_transactions.unshift(referralTx);
+      await pgUpsertWallet(referrerWallet);
+      await pgInsertTransaction(referralTx);
+
+        // Direct atomic PostgreSQL commit for Google user profile/referral & referrer wallet
+        await pgUpsertUser(user);
+        await pgUpsertWallet(referrerWallet);
+        await pgInsertTransaction(referralTx);
 
         if (supabase) {
           try {
