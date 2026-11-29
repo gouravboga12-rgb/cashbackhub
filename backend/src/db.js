@@ -997,7 +997,7 @@ async function pgUpsertWallet(w) {
     await pg.query(`
       INSERT INTO wallets (id, user_id, available_points, total_earned, total_redeemed, updated_at)
       VALUES ($1, $2, $3, $4, $5, NOW())
-      ON CONFLICT (id) DO UPDATE SET
+      ON CONFLICT (user_id) DO UPDATE SET
         available_points = EXCLUDED.available_points,
         total_earned = EXCLUDED.total_earned,
         total_redeemed = EXCLUDED.total_redeemed,

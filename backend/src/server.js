@@ -2128,57 +2128,97 @@ app.get('/api/v1/admin/auth/me', authenticateAdmin, (req, res) => {
 // ----------------------------------------------------
 
 app.get('/api/v1/admin/users', authenticateAdmin, async (req, res) => {
-  let users = [], wallets = [], txs = [];
-  let ratio = 10;
+  let usersList = [];
+  const ratio = readDb().platform_settings?.points_to_rupee_ratio || 10;
 
-  if (supabase) {
-    try {
-      const [usersRes, walletsRes, txsRes, settingsRes] = await Promise.all([
-        supabase.from('users').select('*').order('created_at', { ascending: false }),
-        supabase.from('wallets').select('*'),
-        supabase.from('wallet_transactions').select('user_id, points, created_at'),
-        supabase.from('platform_settings').select('points_to_rupee_ratio').eq('id', 'global_settings').maybeSingle()
-      ]);
-      users = usersRes.data || [];
-      wallets = walletsRes.data || [];
-      txs = txsRes.data || [];
-      if (settingsRes.data) ratio = settingsRes.data.points_to_rupee_ratio || 10;
-    } catch (e) {
-      console.error('admin/users Supabase fetch error:', e.message);
+  try {
+    const pgClient = require('./postgres');
+    if (pgClient && pgClient.query) {
+      const result = await pgClient.query(`
+        SELECT
+          u.id,
+          u.name,
+          u.email,
+          u.mobile,
+          u.role,
+          u.avatar,
+          u.status,
+          u.auth_provider,
+          u.created_at,
+          COALESCE(w.available_points, 0) AS available_points,
+          COALESCE(w.total_earned, 0) AS total_earned,
+          COALESCE(w.total_redeemed, 0) AS total_redeemed,
+          COALESCE(tx.tx_count, 0)::int AS transaction_count
+        FROM users u
+        LEFT JOIN wallets w ON w.user_id = u.id
+        LEFT JOIN (
+          SELECT user_id, COUNT(*)::int AS tx_count
+          FROM wallet_transactions
+          GROUP BY user_id
+        ) tx ON tx.user_id = u.id
+        ORDER BY u.created_at DESC
+      `);
+
+      usersList = (result.rows || []).map(u => {
+        const emailLower = (u.email || '').toLowerCase();
+        const isSuperAdmin = u.role === 'admin' || emailLower === 'chvs2026@gmail.com' || emailLower === 'admin@cashbackhub.com';
+        const avail = Number(u.available_points) || 0;
+        const earned = Number(u.total_earned) || 0;
+
+        return {
+          id: u.id,
+          name: u.name,
+          email: u.email,
+          mobile: u.mobile || '',
+          role: u.role || 'user',
+          avatar: u.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80',
+          status: u.status || 'active',
+          auth_provider: u.auth_provider || (u.id.startsWith('usr_g_') ? 'google' : 'email'),
+          available_points: avail,
+          total_earned: earned,
+          rupee_value: (avail / ratio).toFixed(2),
+          transaction_count: Number(u.transaction_count) || 0,
+          is_deletable: !isSuperAdmin,
+          created_at: u.created_at || getISTTimestamp()
+        };
+      });
     }
+  } catch (pgErr) {
+    console.error('admin/users PostgreSQL fetch error:', pgErr.message);
   }
 
-  // Fallback to in-memory cache
-  if (!users.length) {
+  // Fallback to in-memory cache if PostgreSQL is unavailable
+  if (!usersList.length) {
     const db = readDb();
-    users = db.users || [];
-    wallets = db.wallets || [];
-    txs = db.wallet_transactions || [];
-    ratio = db.platform_settings?.points_to_rupee_ratio || 10;
+    const users = db.users || [];
+    const wallets = db.wallets || [];
+    const txs = db.wallet_transactions || [];
+    const fallbackRatio = db.platform_settings?.points_to_rupee_ratio || ratio;
+
+    usersList = users.map(u => {
+      const wallet = wallets.find(w => w.user_id === u.id) || { available_points: 0, total_earned: 0, total_redeemed: 0 };
+      const txCount = txs.filter(t => t.user_id === u.id).length;
+      const emailLower = (u.email || '').toLowerCase();
+      const isSuperAdmin = u.role === 'admin' || emailLower === 'chvs2026@gmail.com' || emailLower === 'admin@cashbackhub.com';
+
+      return {
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        mobile: u.mobile || '',
+        role: u.role || 'user',
+        avatar: u.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80',
+        status: u.status || 'active',
+        auth_provider: u.auth_provider || (u.id.startsWith('usr_g_') ? 'google' : 'email'),
+        available_points: wallet.available_points || 0,
+        total_earned: wallet.total_earned || 0,
+        rupee_value: ((wallet.available_points || 0) / fallbackRatio).toFixed(2),
+        transaction_count: txCount,
+        is_deletable: !isSuperAdmin,
+        created_at: u.created_at || getISTTimestamp()
+      };
+    });
   }
-
-  const usersList = users.map(u => {
-    const wallet = wallets.find(w => w.user_id === u.id) || { available_points: 0, total_earned: 0, total_redeemed: 0 };
-    const txCount = txs.filter(t => t.user_id === u.id).length;
-    const isSuperAdmin = u.role === 'admin' || u.email.toLowerCase() === 'chvs2026@gmail.com' || u.email.toLowerCase() === 'admin@cashbackhub.com';
-
-    return {
-      id: u.id,
-      name: u.name,
-      email: u.email,
-      mobile: u.mobile || '',
-      role: u.role || 'user',
-      avatar: u.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80',
-      status: u.status || 'active',
-      auth_provider: u.auth_provider || (u.id.startsWith('usr_g_') ? 'google' : 'email'),
-      available_points: wallet.available_points || 0,
-      total_earned: wallet.total_earned || 0,
-      rupee_value: ((wallet.available_points || 0) / ratio).toFixed(2),
-      transaction_count: txCount,
-      is_deletable: !isSuperAdmin,
-      created_at: u.created_at || getISTTimestamp()
-    };
-  });
 
   res.json({
     success: true,
@@ -2316,9 +2356,13 @@ app.get('/api/v1/admin/referrals', authenticateAdmin, async (req, res) => {
           COALESCE(w.available_points, 0) AS available_points,
           COALESCE(w.total_earned, 0) AS total_earned,
           COALESCE(w.total_redeemed, 0) AS total_redeemed,
-          COUNT(r.id)::int AS referral_count
+          COUNT(DISTINCT r.id)::int AS referral_count
         FROM users u
-        LEFT JOIN wallets w ON w.user_id = u.id
+        LEFT JOIN (
+          SELECT DISTINCT ON (user_id) user_id, available_points, total_earned, total_redeemed
+          FROM wallets
+          ORDER BY user_id, updated_at DESC
+        ) w ON w.user_id = u.id
         LEFT JOIN users r ON r.referred_by = u.id
         GROUP BY u.id, w.available_points, w.total_earned, w.total_redeemed
         ORDER BY referral_count DESC, u.created_at DESC
