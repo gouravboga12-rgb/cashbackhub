@@ -141,12 +141,16 @@ async function syncToPostgres(data) {
           updated_at = NOW();
       `, [
         'global_settings',
-        ps.points_to_rupee_ratio || 10, ps.attendance_reward_points || 10,
-        ps.ad_reward_points || 10, ps.daily_ad_limit || 10, ps.daily_spin_limit || 10,
+        ps.points_to_rupee_ratio !== undefined ? ps.points_to_rupee_ratio : 10,
+        ps.attendance_reward_points !== undefined ? ps.attendance_reward_points : 10,
+        ps.ad_reward_points !== undefined ? ps.ad_reward_points : 10,
+        ps.daily_ad_limit !== undefined ? ps.daily_ad_limit : 10,
+        ps.daily_spin_limit !== undefined ? ps.daily_spin_limit : 10,
         ps.cost_per_spin !== undefined ? ps.cost_per_spin : 10,
         ps.signup_bonus_points !== undefined ? ps.signup_bonus_points : 100,
         ps.referral_reward_points !== undefined ? ps.referral_reward_points : 100,
-        ps.min_withdrawal_points || ((ps.min_withdrawal_rupees || 100) * (ps.points_to_rupee_ratio || 10)), ps.currency || 'INR'
+        ps.min_withdrawal_points !== undefined ? ps.min_withdrawal_points : ((ps.min_withdrawal_rupees || 100) * (ps.points_to_rupee_ratio || 10)),
+        ps.currency || 'INR'
       ]);
     }
   } catch (e) {
@@ -1047,15 +1051,19 @@ async function pgUpsertWithdrawal(w) {
   if (!pg || !pg.query || !w || !w.id || !w.user_id) return;
   try {
     await pg.query(`
-      INSERT INTO withdrawals (id, user_id, user_name, voucher_id, voucher_name, points, rupee_value, reference_id, status, user_details, admin_notes, created_at)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+      INSERT INTO withdrawals (id, user_id, user_name, voucher_id, voucher_name, points, rupee_value, reference_id, status, user_details, admin_notes, fulfillment, created_at, updated_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())
       ON CONFLICT (id) DO UPDATE SET
         status = EXCLUDED.status,
-        admin_notes = EXCLUDED.admin_notes;
+        admin_notes = EXCLUDED.admin_notes,
+        fulfillment = COALESCE(EXCLUDED.fulfillment, withdrawals.fulfillment),
+        updated_at = NOW();
     `, [
       w.id, w.user_id, w.user_name || '', w.voucher_id || '', w.voucher_name || '',
       w.points || 0, w.rupee_value || 0, w.reference_id || '', w.status || 'Pending',
-      JSON.stringify(w.user_details || {}), w.admin_notes || '', w.created_at || getISTTimestamp()
+      JSON.stringify(w.user_details || {}), w.admin_notes || '',
+      w.fulfillment ? JSON.stringify(w.fulfillment) : null,
+      w.created_at || getISTTimestamp()
     ]);
   } catch (e) {
     console.warn('pgUpsertWithdrawal warning:', e.message);
@@ -1088,6 +1096,70 @@ async function pgUpsertVoucher(v) {
     ]);
   } catch (e) {
     console.warn('pgUpsertVoucher warning:', e.message);
+  }
+}
+
+async function pgDeleteVoucher(id) {
+  if (!pg || !pg.query || !id) return;
+  try {
+    await pg.query('DELETE FROM vouchers WHERE id = $1', [id]);
+  } catch (e) {
+    console.warn('pgDeleteVoucher warning:', e.message);
+  }
+}
+
+async function pgSyncSpinConfigurations(slices) {
+  if (!pg || !pg.query || !Array.isArray(slices)) return;
+  try {
+    for (const s of slices) {
+      if (!s || !s.id) continue;
+      await pg.query(`
+        INSERT INTO spin_configurations (id, label, reward_points, probability_weight, color, daily_limit, today_awarded_count, last_reset_date, is_active)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        ON CONFLICT (id) DO UPDATE SET
+          label = EXCLUDED.label,
+          reward_points = EXCLUDED.reward_points,
+          probability_weight = EXCLUDED.probability_weight,
+          color = EXCLUDED.color,
+          daily_limit = EXCLUDED.daily_limit,
+          today_awarded_count = EXCLUDED.today_awarded_count,
+          last_reset_date = EXCLUDED.last_reset_date,
+          is_active = EXCLUDED.is_active;
+      `, [
+        s.id,
+        s.label || `${s.reward_points || 0} Points`,
+        s.reward_points !== undefined ? s.reward_points : 0,
+        s.probability_weight !== undefined ? s.probability_weight : 10,
+        s.color || '#5B21B6',
+        s.daily_limit !== undefined ? s.daily_limit : 0,
+        s.today_awarded_count !== undefined ? s.today_awarded_count : 0,
+        s.last_reset_date || '',
+        s.is_active !== undefined ? Boolean(s.is_active) : true
+      ]);
+    }
+  } catch (e) {
+    console.warn('pgSyncSpinConfigurations warning:', e.message);
+  }
+}
+
+async function pgUpdateActivity(act) {
+  if (!pg || !pg.query || !act || !act.id) return;
+  try {
+    await pg.query(
+      'UPDATE activities SET status = $1, resolution_note = $2, resolved_at = $3, resolved_by = $4 WHERE id = $5',
+      [act.status || 'resolved', act.resolution_note || '', act.resolved_at || getISTTimestamp(), act.resolved_by || '', act.id]
+    );
+  } catch (e) {
+    console.warn('pgUpdateActivity warning:', e.message);
+  }
+}
+
+async function pgDeleteActivity(id) {
+  if (!pg || !pg.query || !id) return;
+  try {
+    await pg.query('DELETE FROM activities WHERE id = $1', [id]);
+  } catch (e) {
+    console.warn('pgDeleteActivity warning:', e.message);
   }
 }
 
@@ -1141,6 +1213,19 @@ async function writeDb(data) {
   return memoryDbCache;
 }
 
+async function writeDbImmediate(data) {
+  memoryDbCache = data;
+  if (writeDebounceTimer) {
+    clearTimeout(writeDebounceTimer);
+    writeDebounceTimer = null;
+  }
+  if (pg && pg.query) {
+    await syncToPostgres(data);
+  }
+  await flushPersistence();
+  return memoryDbCache;
+}
+
 function logAdminAction(adminUser, action, target, details) {
   const db = readDb();
   if (!db.audit_logs) db.audit_logs = [];
@@ -1177,12 +1262,17 @@ module.exports = {
   readDb,
   getDb,
   writeDb,
+  writeDbImmediate,
   pgUpsertUser,
   pgUpsertWallet,
   pgInsertTransaction,
   pgInsertActivity,
+  pgUpdateActivity,
+  pgDeleteActivity,
   pgUpsertWithdrawal,
   pgUpsertVoucher,
+  pgDeleteVoucher,
+  pgSyncSpinConfigurations,
   logAdminAction,
   recordActivity,
   syncFromSupabase,

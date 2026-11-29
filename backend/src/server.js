@@ -5,7 +5,7 @@ const helmet = require('helmet');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const { OAuth2Client } = require('google-auth-library');
-const { readDb, writeDb, pgUpsertUser, pgUpsertWallet, pgInsertTransaction, pgUpsertWithdrawal, pgUpsertVoucher, logAdminAction, recordActivity, syncFromSupabase, getISTTimestamp, getISTDateString } = require('./db');
+const { readDb, writeDb, writeDbImmediate, pgUpsertUser, pgUpsertWallet, pgInsertTransaction, pgUpsertWithdrawal, pgUpsertVoucher, pgDeleteVoucher, pgSyncSpinConfigurations, pgUpdateActivity, pgDeleteActivity, logAdminAction, recordActivity, syncFromSupabase, getISTTimestamp, getISTDateString } = require('./db');
 const { supabase } = require('./supabase');
 const { sendSignUpOtpEmail, sendPasswordResetOtpEmail, sendAdminWithdrawalAlertEmail } = require('./mailer');
 const https = require('https');
@@ -2315,7 +2315,7 @@ app.delete('/api/v1/admin/users/:id', authenticateAdmin, async (req, res) => {
   db.activities = (db.activities || []).filter(a => a.user_id !== id && (!targetEmail || a.user_email?.toLowerCase() !== targetEmail));
   db.withdrawals = (db.withdrawals || []).filter(w => w.user_id !== id && (!targetEmail || w.user_details?.email?.toLowerCase() !== targetEmail));
 
-  await writeDb(db);
+  await writeDbImmediate(db);
 
   logAdminAction(
     req.user,
@@ -2616,58 +2616,42 @@ app.get('/api/v1/admin/referrals/redemptions', authenticateAdmin, async (req, re
 
 app.get('/api/v1/admin/dashboard/stats', authenticateAdmin, async (req, res) => {
   const todayStr = getISTDateString();
+  const db = readDb();
 
-  // Always fetch fresh authoritative data directly from Supabase relational tables
-  let users = [], wallets = [], txs = [], attendance = [], spinHistory = [], adHistory = [], withdrawals = [], vouchers = [], activities = [], auditLogs = [];
+  let users = db.users || [];
+  let wallets = db.wallets || [];
+  let txs = db.wallet_transactions || [];
+  let withdrawals = db.withdrawals || [];
+  const attendance = db.attendance || [];
+  const spinHistory = db.spin_history || [];
+  const adHistory = db.ad_completions || [];
+  const vouchers = db.vouchers || [];
+  const activities = (db.activities || []).slice(0, 8);
+  const auditLogs = (db.audit_logs || []).slice(0, 6);
 
-  if (supabase) {
-    try {
-      const [
-        usersRes, walletsRes, txsRes, attendanceRes,
-        spinRes, adRes, withdrawalsRes, vouchersRes
-      ] = await Promise.all([
-        supabase.from('users').select('id, role, email, name, created_at'),
-        supabase.from('wallets').select('user_id, available_points, total_earned, total_redeemed'),
-        supabase.from('wallet_transactions').select('user_id, points, type, created_at'),
-        supabase.from('attendance').select('user_id, check_in_date, created_at'),
-        supabase.from('spin_history').select('user_id, created_at, prize_points'),
-        supabase.from('ad_history').select('user_id, created_at'),
-        supabase.from('withdrawals').select('user_id, points, rupee_value, status, created_at'),
-        supabase.from('perkfy_app_state').select('data').eq('id', 'main_state').maybeSingle()
+  try {
+    const pgClient = require('./postgres');
+    if (pgClient && pgClient.query) {
+      const [usersRes, walletsRes, txsRes, wdRes] = await Promise.all([
+        pgClient.query('SELECT id, role, email, name, created_at FROM users'),
+        pgClient.query('SELECT user_id, available_points, total_earned, total_redeemed FROM wallets'),
+        pgClient.query('SELECT user_id, points, type, created_at FROM wallet_transactions'),
+        pgClient.query('SELECT id, user_id, points, rupee_value, status, created_at FROM withdrawals').catch(() => ({ rows: [] }))
       ]);
 
-      users = usersRes.data || [];
-      wallets = walletsRes.data || [];
-      txs = txsRes.data || [];
-      attendance = attendanceRes.data || [];
-      spinHistory = spinRes.data || [];
-      adHistory = adRes.data || [];
-      withdrawals = withdrawalsRes.data || [];
+      if (usersRes.rows && usersRes.rows.length > 0) users = usersRes.rows;
+      if (walletsRes.rows && walletsRes.rows.length > 0) wallets = walletsRes.rows;
+      if (txsRes.rows && txsRes.rows.length > 0) txs = txsRes.rows;
 
-      // Vouchers & activities still from state blob (not yet moved to relational)
-      if (vouchersRes.data && vouchersRes.data.data) {
-        vouchers = vouchersRes.data.data.vouchers || [];
-        activities = (vouchersRes.data.data.activities || []).slice(0, 8);
-        auditLogs = (vouchersRes.data.data.audit_logs || []).slice(0, 6);
+      const wdMap = new Map();
+      for (const w of withdrawals) wdMap.set(w.id, w);
+      for (const w of (wdRes.rows || [])) {
+        wdMap.set(w.id, { ...(wdMap.get(w.id) || {}), ...w });
       }
-    } catch (e) {
-      console.error('Dashboard stats Supabase fetch error:', e.message);
+      withdrawals = Array.from(wdMap.values());
     }
-  }
-
-  // Fallback to in-memory cache if Supabase fetch failed
-  if (!users.length) {
-    const db = readDb();
-    users = db.users || [];
-    wallets = db.wallets || [];
-    txs = db.wallet_transactions || [];
-    attendance = db.attendance || [];
-    spinHistory = db.spin_history || [];
-    adHistory = db.ad_completions || [];
-    withdrawals = db.withdrawals || [];
-    vouchers = db.vouchers || [];
-    activities = (db.activities || []).slice(0, 8);
-    auditLogs = (db.audit_logs || []).slice(0, 6);
+  } catch (e) {
+    console.error('Dashboard stats PostgreSQL fetch error:', e.message);
   }
 
   // ─── Stats Computation ────────────────────────────────────────────────────
@@ -2832,17 +2816,78 @@ app.get('/api/v1/admin/attendance', authenticateAdmin, async (req, res) => {
 // 5. ADMIN WALLET & WITHDRAWAL MANAGEMENT API
 // ----------------------------------------------------
 
-app.get('/api/v1/admin/wallets', authenticateAdmin, (req, res) => {
+app.get('/api/v1/admin/wallets', authenticateAdmin, async (req, res) => {
   const db = readDb();
-  const nonAdminUsers = db.users.filter(u => u.role !== 'admin');
+  const ratio = db.platform_settings?.points_to_rupee_ratio || 10;
 
+  try {
+    const pgClient = require('./postgres');
+    if (pgClient && pgClient.query) {
+      const result = await pgClient.query(`
+        SELECT
+          u.id AS user_id,
+          u.name,
+          u.email,
+          u.mobile,
+          u.avatar,
+          u.created_at,
+          COALESCE(w.available_points, 0) AS available_points,
+          COALESCE(w.total_earned, 0) AS total_earned,
+          COALESCE(w.total_redeemed, 0) AS total_redeemed,
+          COALESCE(tx.tx_count, 0)::int AS transaction_count,
+          tx.last_tx_at
+        FROM users u
+        LEFT JOIN wallets w ON w.user_id = u.id
+        LEFT JOIN (
+          SELECT user_id, COUNT(*)::int AS tx_count, MAX(created_at) AS last_tx_at
+          FROM wallet_transactions
+          GROUP BY user_id
+        ) tx ON tx.user_id = u.id
+        WHERE COALESCE(u.role, 'user') <> 'admin'
+        ORDER BY u.created_at DESC
+      `);
+
+      const userWallets = (result.rows || []).map(row => {
+        const avail = Number(row.available_points) || 0;
+        const earned = Number(row.total_earned) || 0;
+        const redeemed = Number(row.total_redeemed) || 0;
+        return {
+          user_id: row.user_id,
+          name: row.name,
+          email: row.email,
+          mobile: row.mobile,
+          avatar: row.avatar,
+          available_points: avail,
+          total_earned: earned,
+          total_redeemed: redeemed,
+          rupee_value: avail / ratio,
+          transaction_count: Number(row.transaction_count) || 0,
+          last_activity: row.last_tx_at || row.created_at
+        };
+      });
+
+      return res.json({
+        success: true,
+        wallets: userWallets,
+        summary: {
+          total_balance_points: userWallets.reduce((s, w) => s + w.available_points, 0),
+          total_earned_points: userWallets.reduce((s, w) => s + w.total_earned, 0),
+          total_redeemed_points: userWallets.reduce((s, w) => s + w.total_redeemed, 0)
+        }
+      });
+    }
+  } catch (pgErr) {
+    console.error('admin/wallets PostgreSQL fetch error:', pgErr.message);
+  }
+
+  const nonAdminUsers = (db.users || []).filter(u => u.role !== 'admin');
   const userWallets = nonAdminUsers.map(user => {
-    let wallet = db.wallets.find(w => w.user_id === user.id);
+    let wallet = (db.wallets || []).find(w => w.user_id === user.id);
     if (!wallet) {
       wallet = { available_points: 0, total_earned: 0, total_redeemed: 0 };
     }
-    const txCount = db.wallet_transactions.filter(t => t.user_id === user.id).length;
-    const lastTx = db.wallet_transactions
+    const txCount = (db.wallet_transactions || []).filter(t => t.user_id === user.id).length;
+    const lastTx = (db.wallet_transactions || [])
       .filter(t => t.user_id === user.id)
       .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0];
 
@@ -2855,7 +2900,7 @@ app.get('/api/v1/admin/wallets', authenticateAdmin, (req, res) => {
       available_points: wallet.available_points,
       total_earned: wallet.total_earned,
       total_redeemed: wallet.total_redeemed,
-      rupee_value: (wallet.available_points / (db.platform_settings.points_to_rupee_ratio || 10)),
+      rupee_value: wallet.available_points / ratio,
       transaction_count: txCount,
       last_activity: lastTx ? lastTx.created_at : user.created_at
     };
@@ -2897,7 +2942,7 @@ app.post('/api/v1/admin/wallets/adjust', authenticateAdmin, async (req, res) => 
 
   wallet.available_points += pointsChange;
   if (pointsChange > 0) {
-    wallet.total_earned += pointsChange;
+    wallet.total_earned = (wallet.total_earned || 0) + pointsChange;
   }
   wallet.updated_at = getISTTimestamp();
 
@@ -2919,7 +2964,7 @@ app.post('/api/v1/admin/wallets/adjust', authenticateAdmin, async (req, res) => 
   db.wallet_transactions.unshift(tx);
   await pgUpsertWallet(wallet);
   await pgInsertTransaction(tx);
-  await writeDb(db);
+  await writeDbImmediate(db);
 
   // Sync to Supabase immediately so Customer Accounts & Dashboard show updated figure
   if (supabase) {
@@ -3117,27 +3162,23 @@ app.put('/api/v1/admin/gift-cards/:id/fulfill', authenticateAdmin, async (req, r
     tx.status = 'Completed';
   }
 
-  // Update in PostgreSQL if applicable
+  // Update in PostgreSQL immediately
+  await pgUpsertWithdrawal(withdrawal);
+
   let pgClient = null;
   try { pgClient = require('./postgres'); } catch (e) {}
-  if (pgClient && pgClient.query) {
+  if (pgClient && pgClient.query && tx) {
     try {
       await pgClient.query(
-        "UPDATE withdrawals SET status = 'Fulfilled', fulfillment = $1, updated_at = NOW() WHERE id = $2 OR reference_id = $2",
-        [JSON.stringify(withdrawal.fulfillment), id]
+        "UPDATE wallet_transactions SET status = 'Completed' WHERE reference_id = $1",
+        [withdrawal.reference_id]
       ).catch(() => {});
-      if (tx) {
-        await pgClient.query(
-          "UPDATE wallet_transactions SET status = 'Completed' WHERE reference_id = $1",
-          [withdrawal.reference_id]
-        ).catch(() => {});
-      }
     } catch (pgErr) {
-      console.warn('PostgreSQL fulfillment update note:', pgErr.message);
+      console.warn('PostgreSQL fulfillment tx update note:', pgErr.message);
     }
   }
 
-  await writeDb(db);
+  await writeDbImmediate(db);
 
   logAdminAction(
     req.user,
@@ -3210,6 +3251,8 @@ app.put('/api/v1/admin/gift-cards/:id/reject', authenticateAdmin, async (req, re
   withdrawal.updated_at = getISTTimestamp();
 
   // Refund points to user wallet if not previously rejected
+  let refundWallet = null;
+  let refundTx = null;
   if (prevStatus !== 'Rejected') {
     let wallet = db.wallets.find(w => w.user_id === withdrawal.user_id);
     if (wallet) {
@@ -3218,7 +3261,7 @@ app.put('/api/v1/admin/gift-cards/:id/reject', authenticateAdmin, async (req, re
       wallet.total_redeemed = Math.max(0, (wallet.total_redeemed || 0) - withdrawal.points);
       wallet.updated_at = getISTTimestamp();
 
-      db.wallet_transactions.unshift({
+      refundTx = {
         id: `tx_${Date.now()}_refund`,
         user_id: withdrawal.user_id,
         user_name: withdrawal.user_name || 'User',
@@ -3230,11 +3273,16 @@ app.put('/api/v1/admin/gift-cards/:id/reject', authenticateAdmin, async (req, re
         description: `Refund for rejected ${withdrawal.voucher_name} withdrawal: ${withdrawal.rejection_reason}`,
         status: 'Completed',
         created_at: getISTTimestamp()
-      });
+      };
+      db.wallet_transactions.unshift(refundTx);
+      refundWallet = wallet;
     }
   }
 
-  await writeDb(db);
+  await pgUpsertWithdrawal(withdrawal);
+  if (refundWallet) await pgUpsertWallet(refundWallet);
+  if (refundTx) await pgInsertTransaction(refundTx);
+  await writeDbImmediate(db);
 
   logAdminAction(
     req.user,
@@ -3306,15 +3354,17 @@ app.put('/api/v1/admin/withdrawals/:id/status', authenticateAdmin, async (req, r
   withdrawal.updated_at = getISTTimestamp();
 
   // If rejected, refund points to user's wallet
+  let refundWallet = null;
+  let refundTx = null;
   if (status === 'Rejected' && prevStatus !== 'Rejected') {
     let wallet = db.wallets.find(w => w.user_id === withdrawal.user_id);
     if (wallet) {
       const balanceBefore = wallet.available_points;
       wallet.available_points += withdrawal.points;
-      wallet.total_redeemed = Math.max(0, wallet.total_redeemed - withdrawal.points);
+      wallet.total_redeemed = Math.max(0, (wallet.total_redeemed || 0) - withdrawal.points);
       wallet.updated_at = getISTTimestamp();
 
-      db.wallet_transactions.unshift({
+      refundTx = {
         id: `tx_${Date.now()}_refund`,
         user_id: withdrawal.user_id,
         user_name: withdrawal.user_name || 'User',
@@ -3326,11 +3376,16 @@ app.put('/api/v1/admin/withdrawals/:id/status', authenticateAdmin, async (req, r
         description: `Refund for rejected withdrawal ${withdrawal.reference_id}: ${admin_notes || 'Cancelled by admin'}`,
         status: 'Completed',
         created_at: getISTTimestamp()
-      });
+      };
+      db.wallet_transactions.unshift(refundTx);
+      refundWallet = wallet;
     }
   }
 
-  await writeDb(db);
+  await pgUpsertWithdrawal(withdrawal);
+  if (refundWallet) await pgUpsertWallet(refundWallet);
+  if (refundTx) await pgInsertTransaction(refundTx);
+  await writeDbImmediate(db);
 
   logAdminAction(
     req.user,
@@ -3473,7 +3528,8 @@ app.post('/api/v1/admin/vouchers', authenticateAdmin, async (req, res) => {
   };
 
   db.vouchers.push(newVoucher);
-  await writeDb(db);
+  await pgUpsertVoucher(newVoucher);
+  await writeDbImmediate(db);
 
   logAdminAction(req.user, 'CREATE_VOUCHER', newVoucher.name, `Added voucher ${newVoucher.name} with image/logo`);
 
@@ -3546,7 +3602,7 @@ app.put('/api/v1/admin/vouchers/:id', authenticateAdmin, async (req, res) => {
 
   db.vouchers[voucherIndex] = updated;
   await pgUpsertVoucher(updated);
-  await writeDb(db);
+  await writeDbImmediate(db);
 
   logAdminAction(req.user, 'UPDATE_VOUCHER', updated.name, `Updated voucher settings/image for ${updated.name}`);
 
@@ -3569,7 +3625,7 @@ app.patch('/api/v1/admin/vouchers/:id/toggle-status', authenticateAdmin, async (
   db.vouchers[voucherIndex].updated_at = getISTTimestamp();
 
   await pgUpsertVoucher(db.vouchers[voucherIndex]);
-  await writeDb(db);
+  await writeDbImmediate(db);
 
   logAdminAction(
     req.user,
@@ -3593,7 +3649,8 @@ app.delete('/api/v1/admin/vouchers/:id', authenticateAdmin, async (req, res) => 
   if (!voucher) return res.status(404).json({ success: false, message: 'Voucher not found' });
 
   db.vouchers = db.vouchers.filter(v => v.id !== id);
-  await writeDb(db);
+  await pgDeleteVoucher(id);
+  await writeDbImmediate(db);
 
   logAdminAction(req.user, 'DELETE_VOUCHER', voucher.name, `Deleted voucher ${voucher.name}`);
 
@@ -3689,7 +3746,8 @@ app.put('/api/v1/admin/spin-wheel', authenticateAdmin, async (req, res) => {
     db.platform_settings.daily_ad_limit = Math.max(1, parseInt(daily_ad_limit, 10) || 10);
   }
   if (cost_per_spin !== undefined) {
-    db.platform_settings.cost_per_spin = Math.max(0, parseInt(cost_per_spin, 10) || 0);
+    const parsedCost = parseInt(cost_per_spin, 10);
+    db.platform_settings.cost_per_spin = isNaN(parsedCost) ? 10 : Math.max(0, parsedCost);
   }
   if (ad_reward_points !== undefined) {
     db.platform_settings.ad_reward_points = Math.max(1, parseInt(ad_reward_points, 10) || 10);
@@ -3731,9 +3789,10 @@ app.put('/api/v1/admin/spin-wheel', authenticateAdmin, async (req, res) => {
       last_reset_date: s.last_reset_date || todayStr,
       is_active: s.is_active !== undefined ? s.is_active : true
     }));
+    await pgSyncSpinConfigurations(db.spin_configurations);
   }
 
-  await writeDb(db);
+  await writeDbImmediate(db);
 
   logAdminAction(
     req.user,
@@ -3822,6 +3881,7 @@ app.get('/api/v1/admin/settings', authenticateAdmin, (req, res) => {
     attendance_reward_points: db.platform_settings?.attendance_reward_points || 10,
     points_to_rupee_ratio: ratio,
     signup_bonus_points: db.platform_settings?.signup_bonus_points !== undefined ? db.platform_settings.signup_bonus_points : 100,
+    referral_reward_points: db.platform_settings?.referral_reward_points !== undefined ? db.platform_settings.referral_reward_points : 100,
     min_withdrawal_rupees: minWithdrawalRupees,
     min_withdrawal_points: minWithdrawalRupees * ratio,
     admin_alert_emails: db.platform_settings?.admin_alert_emails || ['perkfy2026@gmail.com', 'chvs2026@gmail.com'],
@@ -3867,7 +3927,7 @@ app.put('/api/v1/admin/guidelines', authenticateAdmin, async (req, res) => {
     db.platform_settings.custom_guidelines = custom_guidelines;
   }
 
-  await writeDb(db);
+  await writeDbImmediate(db);
 
   logAdminAction(
     req.user,
@@ -3890,7 +3950,7 @@ app.put('/api/v1/admin/guidelines', authenticateAdmin, async (req, res) => {
 
 app.put('/api/v1/admin/settings', authenticateAdmin, async (req, res) => {
   const db = readDb();
-  const { daily_spin_limit, daily_ad_limit, cost_per_spin, ad_reward_points, attendance_reward_points, points_to_rupee_ratio, signup_bonus_points, min_withdrawal_rupees, guide_video_url, guide_video_title, guide_video_description, guidelines_text } = req.body;
+  const { daily_spin_limit, daily_ad_limit, cost_per_spin, ad_reward_points, attendance_reward_points, points_to_rupee_ratio, signup_bonus_points, referral_reward_points, min_withdrawal_rupees, guide_video_url, guide_video_title, guide_video_description, guidelines_text } = req.body;
 
   if (!db.platform_settings) {
     db.platform_settings = {};
@@ -3898,11 +3958,18 @@ app.put('/api/v1/admin/settings', authenticateAdmin, async (req, res) => {
 
   if (daily_spin_limit !== undefined) db.platform_settings.daily_spin_limit = Math.max(1, parseInt(daily_spin_limit, 10) || 10);
   if (daily_ad_limit !== undefined) db.platform_settings.daily_ad_limit = Math.max(1, parseInt(daily_ad_limit, 10) || 10);
-  if (cost_per_spin !== undefined) db.platform_settings.cost_per_spin = Math.max(0, parseInt(cost_per_spin, 10) || 0);
+  if (cost_per_spin !== undefined) {
+    const parsedCost = parseInt(cost_per_spin, 10);
+    db.platform_settings.cost_per_spin = isNaN(parsedCost) ? 10 : Math.max(0, parsedCost);
+  }
   if (ad_reward_points !== undefined) db.platform_settings.ad_reward_points = Math.max(1, parseInt(ad_reward_points, 10) || 10);
   if (attendance_reward_points !== undefined) db.platform_settings.attendance_reward_points = Math.max(1, parseInt(attendance_reward_points, 10) || 10);
   if (points_to_rupee_ratio !== undefined) db.platform_settings.points_to_rupee_ratio = Math.max(1, parseInt(points_to_rupee_ratio, 10) || 10);
   if (signup_bonus_points !== undefined) db.platform_settings.signup_bonus_points = Math.max(0, parseInt(signup_bonus_points, 10) || 0);
+  if (referral_reward_points !== undefined) {
+    const parsedRef = parseInt(referral_reward_points, 10);
+    db.platform_settings.referral_reward_points = Math.max(0, isNaN(parsedRef) ? 100 : parsedRef);
+  }
   if (min_withdrawal_rupees !== undefined) {
     db.platform_settings.min_withdrawal_rupees = Math.max(1, parseInt(min_withdrawal_rupees, 10) || 100);
     db.platform_settings.min_withdrawal_points = db.platform_settings.min_withdrawal_rupees * (db.platform_settings.points_to_rupee_ratio || 10);
@@ -3930,7 +3997,7 @@ app.put('/api/v1/admin/settings', authenticateAdmin, async (req, res) => {
     db.platform_settings.admin_alert_emails = cleanEmails.slice(0, 2);
   }
 
-  await writeDb(db);
+  await writeDbImmediate(db);
 
   logAdminAction(
     req.user,
@@ -3950,6 +4017,8 @@ app.put('/api/v1/admin/settings', authenticateAdmin, async (req, res) => {
     attendance_reward_points: db.platform_settings.attendance_reward_points,
     points_to_rupee_ratio: db.platform_settings.points_to_rupee_ratio,
     signup_bonus_points: db.platform_settings.signup_bonus_points,
+    referral_reward_points: db.platform_settings.referral_reward_points !== undefined ? db.platform_settings.referral_reward_points : 100,
+    min_withdrawal_rupees: db.platform_settings.min_withdrawal_rupees !== undefined ? db.platform_settings.min_withdrawal_rupees : 100,
     admin_alert_emails: db.platform_settings.admin_alert_emails
   });
 });
@@ -4195,7 +4264,8 @@ app.put('/api/v1/admin/activities/:id/resolve', authenticateAdmin, async (req, r
   db.activities[actIndex].resolved_at = getISTTimestamp();
   db.activities[actIndex].resolved_by = req.user.email;
 
-  await writeDb(db);
+  await pgUpdateActivity(db.activities[actIndex]);
+  await writeDbImmediate(db);
 
   logAdminAction(req.user, 'RESOLVE_ACTIVITY', id, `Marked activity as ${status || 'resolved'}. Note: ${note || 'None'}`);
 
@@ -4213,7 +4283,8 @@ app.delete('/api/v1/admin/activities/:id', authenticateAdmin, async (req, res) =
   if (actIndex === -1) return res.status(404).json({ success: false, message: 'Activity record not found' });
 
   const removed = db.activities.splice(actIndex, 1)[0];
-  await writeDb(db);
+  await pgDeleteActivity(id);
+  await writeDbImmediate(db);
 
   logAdminAction(req.user, 'DELETE_ACTIVITY', id, `Deleted activity record: ${removed.title} for ${removed.user_name || removed.user_email}`);
 
@@ -4240,7 +4311,7 @@ app.delete('/api/v1/admin/audit-logs', authenticateAdmin, async (req, res) => {
   const db = readDb();
   const clearedCount = (db.audit_logs || []).length;
   db.audit_logs = [];
-  await writeDb(db);
+  await writeDbImmediate(db);
 
   // Add a single system log entry recording the clearance
   logAdminAction(
@@ -4795,7 +4866,7 @@ app.put('/api/v1/admin/dice', authenticateAdmin, async (req, res) => {
     }));
   }
 
-  await writeDb(db);
+  await writeDbImmediate(db);
 
   logAdminAction(
     req.user,
@@ -5164,10 +5235,10 @@ app.put('/api/v1/admin/mystery-box', authenticateAdmin, async (req, res) => {
     }));
   }
 
-  await writeDb(db);
+  await writeDbImmediate(db);
   try {
     logAdminAction(
-      req.admin || { id: 'admin', email: 'chvs2026@gmail.com' },
+      req.user || req.admin || { id: 'admin', email: 'chvs2026@gmail.com' },
       'UPDATE_MYSTERY_BOX_SETTINGS',
       'mystery_box_settings',
       `Updated Mystery Box: Tier1=${db.mystery_box_settings.tier1_probability}% (min ${db.mystery_box_settings.tier1_min_points}, max ${db.mystery_box_settings.tier1_max_points}), Tier2=${db.mystery_box_settings.tier2_probability}% (${db.mystery_box_settings.tier2_rewards?.length || 0} rewards)`
@@ -5273,23 +5344,46 @@ app.get('/api/v1/wallet/balance', authenticateToken, (req, res) => {
   });
 });
 
-app.get('/api/v1/wallet/transactions', authenticateToken, (req, res) => {
+app.get('/api/v1/wallet/transactions', authenticateToken, async (req, res) => {
   const db = readDb();
   const wallet = findUserWallet(db, req.user);
   const targetUserId = wallet ? wallet.user_id : req.user.id;
   const userEmail = (req.user.email || '').toLowerCase().trim();
 
-  const userTxs = (db.wallet_transactions || [])
-    .filter(t =>
-      t.user_id === req.user.id ||
-      t.user_id === targetUserId ||
-      (userEmail && t.user_email && t.user_email.toLowerCase().trim() === userEmail) ||
-      (userEmail === 'bogagourav69@gmail.com' && (
-        t.user_id === 'usr_g_gouravboga' ||
-        t.user_id === 'usr_flow_1790083212297' ||
-        (t.user_name && t.user_name.toLowerCase().includes('gourav'))
-      ))
-    )
+  const memTxs = (db.wallet_transactions || []).filter(t =>
+    t.user_id === req.user.id ||
+    t.user_id === targetUserId ||
+    (userEmail && t.user_email && t.user_email.toLowerCase().trim() === userEmail) ||
+    (userEmail === 'bogagourav69@gmail.com' && (
+      t.user_id === 'usr_g_gouravboga' ||
+      t.user_id === 'usr_flow_1790083212297' ||
+      (t.user_name && t.user_name.toLowerCase().includes('gourav'))
+    ))
+  );
+
+  let pgTxs = [];
+  try {
+    const pgClient = require('./postgres');
+    if (pgClient && pgClient.query) {
+      const result = await pgClient.query(
+        'SELECT * FROM wallet_transactions WHERE user_id = $1 OR user_id = $2 ORDER BY created_at DESC LIMIT 100',
+        [req.user.id, targetUserId]
+      );
+      pgTxs = result.rows || [];
+    }
+  } catch (pgErr) {
+    console.warn('wallet/transactions PostgreSQL query warning:', pgErr.message);
+  }
+
+  const txMap = new Map();
+  for (const t of memTxs) {
+    if (t && t.id) txMap.set(t.id, t);
+  }
+  for (const t of pgTxs) {
+    if (t && t.id) txMap.set(t.id, t);
+  }
+
+  const userTxs = Array.from(txMap.values())
     .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
 
   res.json({
