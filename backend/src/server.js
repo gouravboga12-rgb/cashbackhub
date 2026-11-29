@@ -2165,23 +2165,57 @@ app.delete('/api/v1/admin/users/:id', authenticateAdmin, async (req, res) => {
   const db = readDb();
 
   const userIndex = db.users.findIndex(u => u.id === id);
-  if (userIndex === -1) {
+  let userToDelete = userIndex !== -1 ? db.users[userIndex] : null;
+
+  // Fallback lookup in PostgreSQL if not in memory cache
+  if (!userToDelete) {
+    try {
+      const pgClient = require('./postgres');
+      if (pgClient && pgClient.query) {
+        const pgRes = await pgClient.query('SELECT * FROM users WHERE id = $1 LIMIT 1', [id]);
+        if (pgRes.rows && pgRes.rows.length > 0) {
+          userToDelete = pgRes.rows[0];
+        }
+      }
+    } catch (e) {}
+  }
+
+  if (!userToDelete) {
     return res.status(404).json({ success: false, message: 'User account not found' });
   }
 
-  const userToDelete = db.users[userIndex];
-  if (userToDelete.role === 'admin' || userToDelete.email.toLowerCase() === 'chvs2026@gmail.com' || userToDelete.email.toLowerCase() === 'admin@cashbackhub.com') {
+  const targetEmail = userToDelete.email ? userToDelete.email.toLowerCase().trim() : '';
+  if (userToDelete.role === 'admin' || targetEmail === 'chvs2026@gmail.com' || targetEmail === 'admin@cashbackhub.com') {
     return res.status(403).json({ success: false, message: 'Super Administrator accounts cannot be deleted.' });
   }
 
-  const targetEmail = userToDelete.email ? userToDelete.email.toLowerCase().trim() : '';
+  // 1a. Permanently delete from local PostgreSQL relational tables
+  try {
+    const pgClient = require('./postgres');
+    if (pgClient && pgClient.query) {
+      await pgClient.query('DELETE FROM wallets WHERE user_id = $1', [id]).catch(() => {});
+      await pgClient.query('DELETE FROM wallet_transactions WHERE user_id = $1', [id]).catch(() => {});
+      await pgClient.query('DELETE FROM notifications WHERE user_id = $1', [id]).catch(() => {});
+      await pgClient.query('DELETE FROM attendance WHERE user_id = $1', [id]).catch(() => {});
+      await pgClient.query('DELETE FROM spin_history WHERE user_id = $1', [id]).catch(() => {});
+      await pgClient.query('DELETE FROM ad_history WHERE user_id = $1', [id]).catch(() => {});
+      await pgClient.query('DELETE FROM withdrawals WHERE user_id = $1', [id]).catch(() => {});
+      if (targetEmail) {
+        await pgClient.query('DELETE FROM otps WHERE LOWER(email) = $1', [targetEmail]).catch(() => {});
+      }
+      await pgClient.query('DELETE FROM users WHERE id = $1', [id]);
+    }
+  } catch (pgErr) {
+    console.error('Error deleting user records from PostgreSQL:', pgErr.message || pgErr);
+  }
 
-  // 1. Permanently delete from Supabase PostgreSQL relational tables
+  // 1b. Permanently delete from Supabase relational tables (if configured)
   if (supabase) {
     try {
       await Promise.all([
         supabase.from('wallets').delete().eq('user_id', id),
         supabase.from('wallet_transactions').delete().eq('user_id', id),
+        supabase.from('notifications').delete().eq('user_id', id),
         supabase.from('attendance').delete().eq('user_id', id),
         supabase.from('spin_history').delete().eq('user_id', id),
         supabase.from('ad_history').delete().eq('user_id', id),
@@ -2196,11 +2230,16 @@ app.delete('/api/v1/admin/users/:id', authenticateAdmin, async (req, res) => {
   }
 
   // 2. Remove user from in-memory cache and state
-  db.users.splice(userIndex, 1);
+  if (userIndex !== -1) {
+    db.users.splice(userIndex, 1);
+  } else {
+    db.users = (db.users || []).filter(u => u.id !== id);
+  }
 
-  // Permanently clear ALL associated records, signups/bonuses, transactions, attendance & wallets
+  // Permanently clear ALL associated records, signups/bonuses, transactions, attendance, notifications & wallets
   db.wallets = (db.wallets || []).filter(w => w.user_id !== id);
   db.wallet_transactions = (db.wallet_transactions || []).filter(t => t.user_id !== id && (!targetEmail || t.user_email?.toLowerCase() !== targetEmail));
+  db.notifications = (db.notifications || []).filter(n => n.user_id !== id);
   db.attendance = (db.attendance || []).filter(a => a.user_id !== id && (!targetEmail || a.user_email?.toLowerCase() !== targetEmail));
   db.ad_completions = (db.ad_completions || []).filter(c => c.user_id !== id);
   db.spin_history = (db.spin_history || []).filter(s => s.user_id !== id);
