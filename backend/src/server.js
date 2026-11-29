@@ -444,7 +444,7 @@ app.post('/api/v1/auth/send-signup-otp', async (req, res) => {
     res.json({
       success: true,
       message: mailResult.success
-        ? 'Verification OTP sent to your email successfully!'
+        ? "Verification OTP sent to your email! Please check your Spam / Junk folder as well if you don't see it in your inbox."
         : `Verification code generated: ${otp} (SMTP authentication pending)`,
       email: cleanEmail,
       mailSent: mailResult.success,
@@ -828,7 +828,7 @@ app.post('/api/v1/auth/forgot-password', async (req, res) => {
     res.json({
       success: true,
       message: mailResult.success
-        ? 'Password reset OTP sent to your email successfully!'
+        ? "Password reset OTP sent to your email! Please check your Spam / Junk folder as well if you don't see it in your inbox."
         : `Password reset code generated: ${otp} (SMTP authentication pending)`,
       email: cleanEmail,
       mailSent: mailResult.success,
