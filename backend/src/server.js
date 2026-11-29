@@ -85,15 +85,24 @@ app.use((req, res, next) => {
   next();
 });
 
-// Sync latest state from cloud on API request (with 1.5s timeout to keep response latency snappy)
+// Hydrate memory state from AWS PostgreSQL ONCE at startup (never on every HTTP request!)
+let hasInitialBootSynced = false;
+let initialBootSyncPromise = null;
 app.use(async (req, res, next) => {
-  try {
-    await Promise.race([
-      syncFromSupabase(),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('sync timeout')), 1500))
-    ]);
-  } catch (e) {
-    // Sync timed out or failed - continue with cached/local state
+  if (!hasInitialBootSynced) {
+    try {
+      if (!initialBootSyncPromise) {
+        initialBootSyncPromise = syncFromSupabase().finally(() => {
+          hasInitialBootSynced = true;
+        });
+      }
+      await Promise.race([
+        initialBootSyncPromise,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('boot sync timeout')), 3000))
+      ]);
+    } catch (e) {
+      hasInitialBootSynced = true;
+    }
   }
   next();
 });
