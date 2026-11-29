@@ -72,8 +72,11 @@ export default function SpinWinScreen({ navigation, route }: any) {
       return null;
     }
 
-    // Show Google AdMob Rewarded Ad before spinning
-    await showRewardedAd();
+    // Strictly require full Rewarded Ad completion before allowing spin & points
+    const adEarned = await showRewardedAd();
+    if (!adEarned) {
+      return null;
+    }
 
     try {
       const res = await api.post('/spin/play');

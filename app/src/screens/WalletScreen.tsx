@@ -57,7 +57,9 @@ export default function WalletScreen({ navigation }: any) {
   const [successWithdrawal, setSuccessWithdrawal] = useState<any | null>(null);
 
   const ratio = platformRatio || wallet?.points_to_rupee_ratio || 10;
-  const minRupees = platformMinRupees || wallet?.min_withdrawal_rupees || 100;
+  const defaultMinRupees = platformMinRupees || wallet?.min_withdrawal_rupees || 100;
+  const brandMinRupees = selectedBrand?.minimum_points ? (selectedBrand.minimum_points / ratio) : defaultMinRupees;
+  const minRupees = Math.max(brandMinRupees, defaultMinRupees);
   const availablePoints = wallet?.available_points ?? 0;
   const availableRupees = (availablePoints / ratio).toFixed(2);
 

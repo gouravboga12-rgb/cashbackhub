@@ -164,10 +164,11 @@ export default function Login({ onLoginSuccess, initialTab = 'login' }) {
       });
 
       if (res.data && res.data.success) {
-        localStorage.setItem('cashback_token', res.data.token);
-        localStorage.setItem('cashback_user', JSON.stringify(res.data.user));
-        onLoginSuccess(res.data.user);
-        navigate('/portal/dashboard');
+        setSuccessMsg('Successfully registered. You can log in with your ID and password here.');
+        setEmailOrMobile(regEmail || regMobile);
+        setActiveTab('login');
+        alert('Successfully registered. You can log in with your ID and password here.');
+        navigate('/login');
         return;
       }
     } catch (err) {
@@ -311,10 +312,11 @@ export default function Login({ onLoginSuccess, initialTab = 'login' }) {
     try {
       const res = await api.post('/auth/login', { emailOrMobile, password: loginPassword });
       if (res.data && res.data.success) {
-        localStorage.setItem('cashback_token', res.data.token);
-        localStorage.setItem('cashback_user', JSON.stringify(res.data.user));
-        onLoginSuccess(res.data.user);
-        navigate('/portal/dashboard');
+        setSuccessMsg('Successfully registered. You can log in with your ID and password here.');
+        setEmailOrMobile(regEmail || regMobile);
+        setActiveTab('login');
+        alert('Successfully registered. You can log in with your ID and password here.');
+        navigate('/login');
         return;
       }
     } catch (err) {
@@ -414,10 +416,11 @@ export default function Login({ onLoginSuccess, initialTab = 'login' }) {
       });
 
       if (res.data && res.data.success) {
-        localStorage.setItem('cashback_token', res.data.token);
-        localStorage.setItem('cashback_user', JSON.stringify(res.data.user));
-        onLoginSuccess(res.data.user);
-        navigate('/portal/dashboard');
+        setSuccessMsg('Successfully registered. You can log in with your ID and password here.');
+        setEmailOrMobile(regEmail || regMobile);
+        setActiveTab('login');
+        alert('Successfully registered. You can log in with your ID and password here.');
+        navigate('/login');
         return;
       }
     } catch (err) {

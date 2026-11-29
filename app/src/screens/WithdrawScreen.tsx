@@ -39,7 +39,9 @@ export default function WithdrawScreen({ navigation }: any) {
 
   const ratio = wallet?.points_to_rupee_ratio || 10;
   const availablePoints = wallet?.available_points ?? 0;
-  const minRupees = wallet?.min_withdrawal_rupees || 100;
+  const defaultMinRupees = wallet?.min_withdrawal_rupees || 100;
+  const brandMinRupees = selectedBrand?.minimum_points ? (selectedBrand.minimum_points / ratio) : defaultMinRupees;
+  const minRupees = Math.max(brandMinRupees, defaultMinRupees);
 
   useEffect(() => {
     fetchVouchers();

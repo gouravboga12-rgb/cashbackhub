@@ -36,6 +36,7 @@ export default function AdminWallets() {
   const [withdrawals, setWithdrawals] = useState([]);
   const [vouchers, setVouchers] = useState([]);
   const [pointsToRupeeRatio, setPointsToRupeeRatio] = useState(10);
+  const [defaultMinRupees, setDefaultMinRupees] = useState(100);
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
 
@@ -107,6 +108,8 @@ export default function AdminWallets() {
       } else if (sRes.data?.platform_settings?.points_to_rupee_ratio) {
         setPointsToRupeeRatio(sRes.data.platform_settings.points_to_rupee_ratio);
       }
+      const minR = sRes.data?.min_withdrawal_rupees || sRes.data?.platform_settings?.min_withdrawal_rupees || 100;
+      setDefaultMinRupees(Number(minR));
     } catch (err) {
       console.warn('Failed fetching wallet datasets');
     } finally {
@@ -227,9 +230,22 @@ export default function AdminWallets() {
     }
   };
 
+  // Toggle Voucher Status (Active / Inactive)
+  const handleToggleVoucherStatus = async (id, name) => {
+    try {
+      const res = await adminApi.patch(`/admin/vouchers/${id}/toggle-status`);
+      if (res.data?.success) {
+        showToast(`${name} is now ${res.data.status.toUpperCase()}`);
+        fetchData();
+      }
+    } catch (err) {
+      alert(err.response?.data?.message || 'Error toggling voucher status');
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-      
+
       {/* Toast Notification */}
       {toastMessage && (
         <div style={{
@@ -303,7 +319,7 @@ export default function AdminWallets() {
         className="admin-card-container"
         style={{ background: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '16px', padding: '24px', boxShadow: '0 2px 8px rgba(0,0,0,0.04)' }}
       >
-        
+
         {/* Navigation Bar */}
         <div
           className="admin-filter-stack"
@@ -380,7 +396,7 @@ export default function AdminWallets() {
                 description: '',
                 logo: '',
                 image_url: '',
-                minimum_points: 100,
+                minimum_points: defaultMinRupees * (pointsToRupeeRatio || 10),
                 inventory_count: 100,
                 denominations: '100, 200, 500, 1000, 2000, 5000',
                 status: 'active'
@@ -518,82 +534,82 @@ export default function AdminWallets() {
             </div>
 
             <div className="admin-table-container" style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
-              <thead>
-                <tr style={{ background: '#F8FAFC', borderBottom: '1px solid #E2E8F0', textAlign: 'left', color: '#64748B' }}>
-                  <th style={{ padding: '14px', fontWeight: 700 }}>Ref ID</th>
-                  <th style={{ padding: '14px', fontWeight: 700 }}>User / Email</th>
-                  <th style={{ padding: '14px', fontWeight: 700 }}>Voucher Requested</th>
-                  <th style={{ padding: '14px', fontWeight: 700 }}>Points & Value</th>
-                  <th style={{ padding: '14px', fontWeight: 700 }}>Status</th>
-                  <th style={{ padding: '14px', fontWeight: 700 }}>Submitted (IST)</th>
-                  <th style={{ padding: '14px', fontWeight: 700 }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {withdrawals.length === 0 ? (
-                  <tr><td colSpan={7} style={{ padding: '30px', textAlign: 'center', color: '#94A3B8' }}>No withdrawal requests found.</td></tr>
-                ) : (
-                  withdrawals.map((wd, idx) => (
-                    <tr key={idx} style={{ borderBottom: '1px solid #F1F5F9' }}>
-                      <td style={{ padding: '14px', fontFamily: 'monospace', color: '#64748B', fontWeight: 600 }}>{wd.reference_id}</td>
-                      <td style={{ padding: '14px' }}>
-                        <div style={{ fontWeight: 700, color: '#0F172A' }}>{wd.user_name || 'User'}</div>
-                        <div style={{ fontSize: '0.74rem', color: '#64748B' }}>{wd.user_details?.email}</div>
-                      </td>
-                      <td style={{ padding: '14px', color: '#0F172A', fontWeight: 600 }}>{wd.voucher_name}</td>
-                      <td style={{ padding: '14px' }}>
-                        <div style={{ fontWeight: 800, color: '#D97706' }}>{wd.points} pts</div>
-                        <div style={{ fontSize: '0.74rem', color: '#64748B' }}>₹{wd.rupee_value}</div>
-                      </td>
-                      <td style={{ padding: '14px' }}>
-                        <span style={{
-                          padding: '4px 10px',
-                          borderRadius: '12px',
-                          fontSize: '0.74rem',
-                          fontWeight: 700,
-                          background: wd.status === 'Fulfilled' ? '#ECFDF5' :
-                                      wd.status === 'Approved' ? '#EFF6FF' :
-                                      wd.status === 'Rejected' ? '#FEF2F2' : '#FFFBEB',
-                          color: wd.status === 'Fulfilled' ? '#059669' :
-                                 wd.status === 'Approved' ? '#2563EB' :
-                                 wd.status === 'Rejected' ? '#DC2626' : '#D97706'
-                        }}>
-                          {wd.status}
-                        </span>
-                      </td>
-                      <td style={{ padding: '14px', color: '#64748B', fontSize: '0.78rem' }}>
-                        {formatISTDateTime(wd.created_at, true)}
-                      </td>
-                      <td style={{ padding: '14px' }}>
-                        <button
-                          onClick={() => setStatusModal({
-                            open: true,
-                            withdrawal: wd,
-                            status: wd.status,
-                            admin_notes: wd.admin_notes || '',
-                            voucher_code: wd.voucher_code || ''
-                          })}
-                          style={{
-                            background: '#F8FAFC',
-                            border: '1px solid #E2E8F0',
-                            color: '#0F172A',
-                            padding: '6px 12px',
-                            borderRadius: '8px',
-                            cursor: 'pointer',
-                            fontSize: '0.78rem',
-                            fontWeight: 700
-                          }}
-                        >
-                          Review & Process
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
+                <thead>
+                  <tr style={{ background: '#F8FAFC', borderBottom: '1px solid #E2E8F0', textAlign: 'left', color: '#64748B' }}>
+                    <th style={{ padding: '14px', fontWeight: 700 }}>Ref ID</th>
+                    <th style={{ padding: '14px', fontWeight: 700 }}>User / Email</th>
+                    <th style={{ padding: '14px', fontWeight: 700 }}>Voucher Requested</th>
+                    <th style={{ padding: '14px', fontWeight: 700 }}>Points & Value</th>
+                    <th style={{ padding: '14px', fontWeight: 700 }}>Status</th>
+                    <th style={{ padding: '14px', fontWeight: 700 }}>Submitted (IST)</th>
+                    <th style={{ padding: '14px', fontWeight: 700 }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {withdrawals.length === 0 ? (
+                    <tr><td colSpan={7} style={{ padding: '30px', textAlign: 'center', color: '#94A3B8' }}>No withdrawal requests found.</td></tr>
+                  ) : (
+                    withdrawals.map((wd, idx) => (
+                      <tr key={idx} style={{ borderBottom: '1px solid #F1F5F9' }}>
+                        <td style={{ padding: '14px', fontFamily: 'monospace', color: '#64748B', fontWeight: 600 }}>{wd.reference_id}</td>
+                        <td style={{ padding: '14px' }}>
+                          <div style={{ fontWeight: 700, color: '#0F172A' }}>{wd.user_name || 'User'}</div>
+                          <div style={{ fontSize: '0.74rem', color: '#64748B' }}>{wd.user_details?.email}</div>
+                        </td>
+                        <td style={{ padding: '14px', color: '#0F172A', fontWeight: 600 }}>{wd.voucher_name}</td>
+                        <td style={{ padding: '14px' }}>
+                          <div style={{ fontWeight: 800, color: '#D97706' }}>{wd.points} pts</div>
+                          <div style={{ fontSize: '0.74rem', color: '#64748B' }}>₹{wd.rupee_value}</div>
+                        </td>
+                        <td style={{ padding: '14px' }}>
+                          <span style={{
+                            padding: '4px 10px',
+                            borderRadius: '12px',
+                            fontSize: '0.74rem',
+                            fontWeight: 700,
+                            background: wd.status === 'Fulfilled' ? '#ECFDF5' :
+                              wd.status === 'Approved' ? '#EFF6FF' :
+                                wd.status === 'Rejected' ? '#FEF2F2' : '#FFFBEB',
+                            color: wd.status === 'Fulfilled' ? '#059669' :
+                              wd.status === 'Approved' ? '#2563EB' :
+                                wd.status === 'Rejected' ? '#DC2626' : '#D97706'
+                          }}>
+                            {wd.status}
+                          </span>
+                        </td>
+                        <td style={{ padding: '14px', color: '#64748B', fontSize: '0.78rem' }}>
+                          {formatISTDateTime(wd.created_at, true)}
+                        </td>
+                        <td style={{ padding: '14px' }}>
+                          <button
+                            onClick={() => setStatusModal({
+                              open: true,
+                              withdrawal: wd,
+                              status: wd.status,
+                              admin_notes: wd.admin_notes || '',
+                              voucher_code: wd.voucher_code || ''
+                            })}
+                            style={{
+                              background: '#F8FAFC',
+                              border: '1px solid #E2E8F0',
+                              color: '#0F172A',
+                              padding: '6px 12px',
+                              borderRadius: '8px',
+                              cursor: 'pointer',
+                              fontSize: '0.78rem',
+                              fontWeight: 700
+                            }}
+                          >
+                            Review & Process
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 
@@ -617,17 +633,34 @@ export default function AdminWallets() {
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
                     <BrandLogo brandName={v.name} image={v.image_url || v.logo} size={48} />
-                    <span style={{
-                      padding: '4px 10px',
-                      borderRadius: '10px',
-                      fontSize: '0.72rem',
-                      fontWeight: 800,
-                      textTransform: 'uppercase',
-                      background: v.status === 'active' ? '#ECFDF5' : '#FEF2F2',
-                      color: v.status === 'active' ? '#059669' : '#DC2626'
-                    }}>
+                    <button
+                      onClick={() => handleToggleVoucherStatus(v.id, v.name)}
+                      title={`Click to switch to ${v.status === 'active' ? 'INACTIVE' : 'ACTIVE'}`}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        padding: '5px 12px',
+                        borderRadius: '12px',
+                        fontSize: '0.74rem',
+                        fontWeight: 800,
+                        textTransform: 'uppercase',
+                        cursor: 'pointer',
+                        border: v.status === 'active' ? '1px solid #A7F3D0' : '1px solid #FECACA',
+                        background: v.status === 'active' ? '#ECFDF5' : '#FEF2F2',
+                        color: v.status === 'active' ? '#059669' : '#DC2626',
+                        boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+                        transition: 'all 0.15s ease'
+                      }}
+                    >
+                      <span style={{
+                        width: '7px',
+                        height: '7px',
+                        borderRadius: '50%',
+                        background: v.status === 'active' ? '#10B981' : '#EF4444'
+                      }} />
                       {v.status}
-                    </span>
+                    </button>
                   </div>
 
                   <h4 style={{ margin: '0 0 4px 0', fontSize: '1.05rem', fontWeight: 800, color: '#0F172A' }}>{v.name}</h4>
@@ -919,7 +952,7 @@ export default function AdminWallets() {
                           description: p.desc,
                           logo: p.logo,
                           image_url: p.logo,
-                          minimum_points: 100,
+                          minimum_points: defaultMinRupees * (pointsToRupeeRatio || 10),
                           denominations: '100, 200, 500, 1000, 2000, 5000'
                         }));
                       }}
@@ -983,16 +1016,16 @@ export default function AdminWallets() {
             </div>
 
             <form onSubmit={handleSaveVoucher} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              
+
               {/* IMAGE UPLOAD & LOGO URL SECTION */}
               <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '12px 14px' }}>
                 <label style={{ display: 'block', fontSize: '0.78rem', color: '#334155', fontWeight: 800, marginBottom: '8px' }}>
                   Brand Image / Logo (Appears on Customer Wallet Page)
                 </label>
-                
+
                 <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
                   <BrandLogo brandName={voucherModal.name} image={voucherModal.image_url || voucherModal.logo} size={48} />
-                  
+
                   <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '6px', minWidth: '200px' }}>
                     <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                       <label style={{
@@ -1108,7 +1141,9 @@ export default function AdminWallets() {
                   />
                 </div>
                 <div style={{ flex: 1 }}>
-                  <label style={{ display: 'block', fontSize: '0.78rem', color: '#64748B', fontWeight: 700, marginBottom: '4px' }}>Minimum Points (₹10 = 100 Pts)</label>
+                  <label style={{ display: 'block', fontSize: '0.78rem', color: '#64748B', fontWeight: 700, marginBottom: '4px' }}>
+                    Minimum Points (₹{((parseInt(voucherModal.minimum_points, 10) || 100) / (pointsToRupeeRatio || 10)).toFixed(2)} = {voucherModal.minimum_points || 100} pts)
+                  </label>
                   <input
                     type="number"
                     min="100"
@@ -1170,3 +1205,4 @@ export default function AdminWallets() {
     </div>
   );
 }
+

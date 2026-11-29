@@ -184,7 +184,7 @@ export default function DashboardScreen({ navigation }: any) {
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       await Share.share({
-        message: `🎁 Join Perkfy using my invite code ${code} and get 100 Free Welcome Points! Download the app: https://perkfy.co.in`,
+        message: `🎁 Join Perkfy using my invite code ${code} and get 100 Free Welcome Points! Download the app on Google Play: https://play.google.com/store/apps/details?id=com.perkfy.app&pcampaignid=web_share`,
       });
     } catch (error) {}
   };
@@ -220,8 +220,11 @@ export default function DashboardScreen({ navigation }: any) {
       return null;
     }
 
-    // Show Google AdMob Rewarded Ad before spinning
-    await showRewardedAd();
+    // Strictly require full Rewarded Ad completion before allowing spin & points
+    const adEarned = await showRewardedAd();
+    if (!adEarned) {
+      return null;
+    }
 
     try {
       const res = await api.post('/spin/play');
@@ -549,9 +552,9 @@ export default function DashboardScreen({ navigation }: any) {
               <View style={styles.guidelinesIconCircle}>
                 <ShieldCheck size={20} color="#4F46E5" />
               </View>
-              <View>
+              <View style={styles.guidelinesTextContainer}>
                 <Text style={styles.guidelinesTitle}>App Guidelines & Reward Rules</Text>
-                <Text style={styles.guidelinesSub}>Platform Rules & Fair Play • Tap to {guidelinesExpanded ? 'hide' : 'view'} details</Text>
+                <Text style={styles.guidelinesSub} numberOfLines={1}>Platform Rules & Fair Play • Tap to {guidelinesExpanded ? 'hide' : 'view'} details</Text>
               </View>
             </View>
             {guidelinesExpanded ? (
@@ -1164,6 +1167,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
+    flex: 1,
+    marginRight: 10,
+  },
+  guidelinesTextContainer: {
+    flex: 1,
   },
   guidelinesIconCircle: {
     width: 38,

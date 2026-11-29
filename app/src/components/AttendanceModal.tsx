@@ -8,7 +8,8 @@ import {
   ScrollView,
   ActivityIndicator,
   Dimensions,
-  Platform
+  Platform,
+  Alert
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -102,6 +103,17 @@ export default function AttendanceModal({ visible, onClose }: AttendanceModalPro
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
+      // Show Ad before crediting attendance
+      const adShown = await showInterstitialAd();
+      if (!adShown) {
+        setClaiming(false);
+        const failMsg = "Ad didn't come. Error. Points cannot be credited. Please try again some time later.";
+        setStatusMessage("Ad didn't come. Please try again later.");
+        Alert.alert('Ad Notice', failMsg);
+        showInAppNotification('Ad Notice', failMsg, 'info');
+        return;
+      }
+
       const res = await api.post('/attendance/check-in');
       const awarded = res.data?.reward_points || rewardPoints;
 
@@ -111,9 +123,6 @@ export default function AttendanceModal({ visible, onClose }: AttendanceModalPro
 
       // Refresh wallet
       await refreshWallet();
-
-      // Show Google AdMob Interstitial ad on attendance check-in
-      showInterstitialAd().catch(() => {});
 
       // Trigger audio & notifications
       playNotificationAudio().catch(() => {});

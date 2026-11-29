@@ -48,9 +48,9 @@ export default function ReferModal({ user, onClose }) {
   };
 
   const handleWhatsAppShare = () => {
-    const signupUrl = `${window.location.origin}/signup`;
+    const playUrl = 'https://play.google.com/store/apps/details?id=com.perkfy.app&pcampaignid=web_share';
     const text = encodeURIComponent(
-      `🎉 Join Perkfy and earn instant reward points!\n\nUse my referral code: *${referralCode}* when signing up at ${signupUrl} to get bonus points!\n\nSign up here: ${signupUrl}`
+      `🎉 Join Perkfy and earn instant reward points!\n\nUse my referral code: *${referralCode}* to get 100 Free Welcome Points!\n\nDownload on Google Play: ${playUrl}`
     );
     window.open(`https://api.whatsapp.com/send?text=${text}`, '_blank');
   };

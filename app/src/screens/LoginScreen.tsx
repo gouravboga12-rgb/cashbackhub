@@ -10,7 +10,8 @@ import {
   KeyboardAvoidingView,
   Platform,
   Image,
-  Modal
+  Modal,
+  Alert
 } from 'react-native';
 import {
   Mail,
@@ -164,6 +165,18 @@ export default function LoginScreen() {
     if (!res.success) {
       setErrorMsg(res.message || 'Registration failed. Please check your details.');
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    } else {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      const registeredId = regEmail.trim() || regMobile.trim();
+      setEmailOrMobile(registeredId);
+      setRegStep('form');
+      setActiveTab('login');
+      setSuccessMsg('Successfully registered. You can log in with your ID and password here.');
+      Alert.alert(
+        'Registration Successful 🎉',
+        'Successfully registered. You can log in with your ID and password here.',
+        [{ text: 'OK' }]
+      );
     }
   };
 

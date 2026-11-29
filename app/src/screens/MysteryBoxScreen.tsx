@@ -110,8 +110,11 @@ export default function MysteryBoxScreen({ navigation }: any) {
   const handleOpenBox = async () => {
     if (!eligible || boxState === 'shaking' || boxState === 'opened') return;
 
-    // Show Google AdMob Rewarded Ad before opening mystery box
-    await showRewardedAd();
+    // Strictly require full Rewarded Ad completion before opening mystery box & awarding points
+    const adEarned = await showRewardedAd();
+    if (!adEarned) {
+      return;
+    }
 
     setErrorMsg('');
     setBoxState('shaking');

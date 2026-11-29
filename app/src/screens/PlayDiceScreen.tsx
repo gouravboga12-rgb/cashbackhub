@@ -114,16 +114,12 @@ export default function PlayDiceScreen({ navigation }: any) {
     // 4. Update UI to show button loading state while ad loads
     setIsPreparingAd(true);
 
-    // 5. Show Google AdMob Rewarded Ad before rolling
-    await showRewardedAd({
-      onRewarded: () => {
-        setIsPreparingAd(false);
-        executeDiceRoll();
-      },
-      onClosed: () => {
-        setIsPreparingAd(false);
-      },
-    });
+    // 5. Strictly require full Rewarded Ad completion before rolling
+    const adEarned = await showRewardedAd();
+    setIsPreparingAd(false);
+    if (adEarned) {
+      executeDiceRoll();
+    }
   };
 
   const executeDiceRoll = async () => {

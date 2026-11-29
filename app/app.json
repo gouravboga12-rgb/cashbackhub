@@ -3,7 +3,7 @@
     "name": "Perkfy",
     "slug": "perkfy",
     "scheme": "perkfy",
-    "version": "1.1.8",
+    "version": "1.2.1",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -22,7 +22,7 @@
         "backgroundColor": "#1E1B4B"
       },
       "package": "com.perkfy.app",
-      "versionCode": 9,
+      "versionCode": 12,
       "googleServicesFile": "./google-services.json",
       "permissions": [
         "RECEIVE_BOOT_COMPLETED",
@@ -47,6 +47,7 @@
     },
     "plugins": [
       "expo-secure-store",
+      "./plugins/withUnityAds",
       [
         "expo-notifications",
         {

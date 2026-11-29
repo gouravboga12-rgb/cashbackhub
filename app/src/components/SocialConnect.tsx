@@ -127,37 +127,36 @@ export default function SocialConnect({ user, refreshWallet }: SocialConnectProp
     setClaimingId(task.id);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
 
-    // Watch Google AdMob Rewarded Ad before awarding points (with timeout safety fallback)
-    await showRewardedAd({
-      onRewarded: async () => {
-        try {
-          const res = await api.post('/social-connect/claim', { platform: task.id });
-          if (res.data?.success) {
-            setTaskStatus((prev) => ({ ...prev, [task.id]: 'done' }));
-            setActiveModalTask(null);
-            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-            showInAppNotification('Reward Claimed! 🎁', `+10 Points earned for connecting on ${task.name}!`);
-            if (refreshWallet) await refreshWallet();
-          }
-        } catch (e: any) {
-          const errMsg = e.response?.data?.message || 'Social task could not be claimed or was already completed.';
-          const alreadyClaimed = e.response?.status === 400 || errMsg.toLowerCase().includes('already');
-          if (alreadyClaimed) {
-            setTaskStatus((prev) => ({ ...prev, [task.id]: 'done' }));
-            showInAppNotification('Notice ℹ️', errMsg, 'error');
-          } else {
-            showInAppNotification('Social Connect', errMsg, 'error');
-          }
-          setActiveModalTask(null);
-          if (refreshWallet) await refreshWallet();
-        } finally {
-          setClaimingId(null);
-        }
-      },
-      onClosed: () => {
-        setClaimingId(null);
-      },
-    });
+    // Watch Google AdMob Rewarded Ad before awarding points
+    const adEarned = await showRewardedAd();
+    if (!adEarned) {
+      setClaimingId(null);
+      return;
+    }
+
+    try {
+      const res = await api.post('/social-connect/claim', { platform: task.id });
+      if (res.data?.success) {
+        setTaskStatus((prev) => ({ ...prev, [task.id]: 'done' }));
+        setActiveModalTask(null);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        showInAppNotification('Reward Claimed! 🎁', `+10 Points earned for connecting on ${task.name}!`);
+        if (refreshWallet) await refreshWallet();
+      }
+    } catch (e: any) {
+      const errMsg = e.response?.data?.message || 'Social task could not be claimed or was already completed.';
+      const alreadyClaimed = e.response?.status === 400 || errMsg.toLowerCase().includes('already');
+      if (alreadyClaimed) {
+        setTaskStatus((prev) => ({ ...prev, [task.id]: 'done' }));
+        showInAppNotification('Notice ℹ️', errMsg, 'error');
+      } else {
+        showInAppNotification('Social Connect', errMsg, 'error');
+      }
+      setActiveModalTask(null);
+      if (refreshWallet) await refreshWallet();
+    } finally {
+      setClaimingId(null);
+    }
   };
 
   return (

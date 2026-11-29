@@ -16,6 +16,7 @@ import * as Haptics from 'expo-haptics';
 import { useAuth } from '../context/AuthContext';
 import api from '../services/api';
 import { playNotificationAudio, showInAppNotification, triggerPushNotification } from '../services/notificationService';
+import { showRewardedAd } from '../services/adService';
 
 const DEFAULT_SLOTS = [
   { id: 'rewarded_slot_1', title: 'Daily Rewarded Video #1', points: 10 },
@@ -77,6 +78,13 @@ export default function WatchAdsScreen({ navigation }: any) {
     setIsClaiming(true);
     setErrorMsg('');
     setSuccessMsg('');
+
+    // Strictly require full Rewarded Ad completion before calling backend verify
+    const adEarned = await showRewardedAd();
+    if (!adEarned) {
+      setIsClaiming(false);
+      return;
+    }
 
     try {
       const res = await api.post('/ads/verify', { ad_id: selectedSlot.id });

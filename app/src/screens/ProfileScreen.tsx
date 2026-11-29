@@ -102,7 +102,7 @@ export default function ProfileScreen({ navigation }: any) {
   const handleShareReferral = async () => {
     try {
       await Share.share({
-        message: `Use my invite code ${referralCode} on Perkfy to receive 100 Free Welcome Points! Download: https://perkfy.app`,
+        message: `🎁 Join Perkfy using my invite code ${referralCode} and get 100 Free Welcome Points! Download the app on Google Play: https://play.google.com/store/apps/details?id=com.perkfy.app&pcampaignid=web_share`,
       });
     } catch (e) {}
   };

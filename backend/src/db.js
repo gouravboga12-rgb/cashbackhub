@@ -230,8 +230,8 @@ async function syncFromSupabase() {
 
     if (baseData.vouchers && Array.isArray(baseData.vouchers)) {
       baseData.vouchers.forEach(v => {
-        if (!v.minimum_points || v.minimum_points > 100) v.minimum_points = 100;
-        if (!v.denominations || !v.denominations.includes(100)) v.denominations = [100, 200, 500, 1000, 2500, 5000];
+        if (!v.minimum_points) v.minimum_points = 100;
+        if (!v.denominations || !Array.isArray(v.denominations)) v.denominations = [100, 200, 500, 1000, 2500, 5000];
       });
     }
 
@@ -1005,7 +1005,8 @@ async function writeDb(data) {
   } catch (e) {}
   if (pg && pg.query) {
     syncToPostgres(data).catch(() => {});
-  } else if (supabase) {
+  }
+  if (supabase) {
     syncToSupabase(data).catch(() => {});
   }
   return memoryDbCache;

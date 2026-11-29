@@ -609,6 +609,10 @@ app.post('/api/v1/auth/register', async (req, res) => {
     ? Math.max(0, parseInt(db.platform_settings.signup_bonus_points, 10) || 0)
     : 100;
 
+  const referralReward = (db.platform_settings?.referral_reward_points !== undefined)
+    ? Math.max(0, parseInt(db.platform_settings.referral_reward_points, 10) || 0)
+    : 100;
+
   const newWallet = {
     id: `wal_${Date.now()}`,
     user_id: userId,
@@ -638,10 +642,6 @@ app.post('/api/v1/auth/register', async (req, res) => {
 
   // ── Credit Referrer Wallet if valid referral code was used ──────────────────
   if (referrerUser) {
-    const referralReward = (db.platform_settings?.referral_reward_points !== undefined)
-      ? Math.max(0, parseInt(db.platform_settings.referral_reward_points, 10) || 0)
-      : 100;
-
     let referrerWallet = db.wallets.find(w => w.user_id === referrerUser.id);
     if (!referrerWallet) {
       referrerWallet = {
@@ -668,7 +668,7 @@ app.post('/api/v1/auth/register', async (req, res) => {
         balance_before: prevBal,
         balance_after: prevBal + referralReward,
         reference_id: `REF-${userId}`,
-        description: `Referral Reward: ${name} joined using your code ${newUserReferralCode} (+${referralReward} pts)`,
+        description: `Referral Reward: ${name} joined using your code ${referrerUser.referral_code || cleanRefCode} (+${referralReward} pts)`,
         status: 'Completed',
         created_at: getISTTimestamp()
       };
@@ -689,7 +689,7 @@ app.post('/api/v1/auth/register', async (req, res) => {
         type: 'referral',
         title: 'Referral Reward',
         points: referralReward,
-        details: `${name} registered using referral code ${newUserReferralCode}. +${referralReward} pts credited.`
+        details: `${name} registered using referral code ${referrerUser.referral_code || cleanRefCode}. +${referralReward} pts credited.`
       });
     } catch (e) {}
   }
@@ -710,7 +710,7 @@ app.post('/api/v1/auth/register', async (req, res) => {
   // Trigger in-app notifications
   createNotification(userId, '✨ Welcome to Perkfy!', `Welcome aboard, ${name}! +${signupBonus} Welcome Points have been credited to your wallet.`, 'welcome').catch(() => {});
   if (referrerUser) {
-    createNotification(referrerUser.id, '🎉 Referral Bonus Earned!', `${name} joined using your code ${newUserReferralCode}! +${referralReward} Points credited to your wallet.`, 'referral').catch(() => {});
+    createNotification(referrerUser.id, '🎉 Referral Bonus Earned!', `${name} joined using your code ${referrerUser.referral_code || cleanRefCode}! +${referralReward} Points credited to your wallet.`, 'referral').catch(() => {});
   }
 
   try {
@@ -721,7 +721,7 @@ app.post('/api/v1/auth/register', async (req, res) => {
       type: 'referral',
       title: 'New User Registered',
       points: signupBonus,
-      details: `Account created with ${signupBonus} Welcome Points bonus${referrerUser ? ` via referral code ${newUserReferralCode}` : ''}`
+      details: `Account created with ${signupBonus} Welcome Points bonus${referrerUser ? ` via referral code ${referrerUser.referral_code || cleanRefCode}` : ''}`
     });
   } catch (e) {}
 
@@ -2533,6 +2533,40 @@ app.post('/api/v1/admin/wallets/adjust', authenticateAdmin, async (req, res) => 
   db.wallet_transactions.unshift(tx);
   await writeDb(db);
 
+  // Sync to Supabase immediately so Customer Accounts & Dashboard show updated figure
+  if (supabase) {
+    try {
+      await supabase.from('wallets').upsert([wallet], { onConflict: 'id' });
+      await supabase.from('wallet_transactions').upsert([tx], { onConflict: 'id' });
+    } catch (e) {
+      console.warn('Wallet adjust Supabase sync note:', e.message);
+    }
+  }
+
+  // 1. Deliver In-App Bell Notification to that particular user with the exact reason
+  const notifTitle = pointsChange > 0 ? '✨ Points Credited by Admin' : '⚠️ Points Deducted by Admin';
+  const notifMsg = pointsChange > 0
+    ? `+${pointsChange} points have been credited to your wallet. Reason: ${reason || 'Admin Adjustment'}`
+    : `${Math.abs(pointsChange)} points have been deducted from your wallet. Reason: ${reason || 'Admin Adjustment'}`;
+
+  try {
+    await createNotification(user.id, notifTitle, notifMsg, 'adjustment');
+  } catch (notifErr) {
+    console.warn('Point adjust notification error:', notifErr.message);
+  }
+
+  // 2. Deliver Mobile Push Notification if user has an Expo push token
+  if (user.push_token) {
+    try {
+      sendExpoPushNotification(user.push_token, notifTitle, notifMsg, {
+        screen: 'Activity',
+        type: 'adjustment'
+      });
+    } catch (pushErr) {
+      console.warn('Point adjust push note:', pushErr.message);
+    }
+  }
+
   logAdminAction(
     req.user,
     'WALLET_ADJUSTMENT',
@@ -3118,6 +3152,7 @@ app.put('/api/v1/admin/vouchers/:id', authenticateAdmin, async (req, res) => {
     minimum_points: req.body.minimum_points ? parseInt(req.body.minimum_points, 10) : (existing.minimum_points || 100),
     inventory_count: req.body.inventory_count !== undefined ? parseInt(req.body.inventory_count, 10) : existing.inventory_count,
     denominations: Array.isArray(req.body.denominations) ? req.body.denominations.map(Number) : existing.denominations,
+    status: req.body.status || existing.status || 'active',
     updated_at: getISTTimestamp()
   };
 
@@ -3130,6 +3165,34 @@ app.put('/api/v1/admin/vouchers/:id', authenticateAdmin, async (req, res) => {
     success: true,
     message: 'Voucher updated successfully',
     voucher: updated
+  });
+});
+
+app.patch('/api/v1/admin/vouchers/:id/toggle-status', authenticateAdmin, async (req, res) => {
+  const { id } = req.params;
+  const db = readDb();
+  const voucherIndex = db.vouchers.findIndex(v => v.id === id);
+  if (voucherIndex === -1) return res.status(404).json({ success: false, message: 'Voucher not found' });
+
+  const currentStatus = db.vouchers[voucherIndex].status || 'active';
+  const newStatus = currentStatus === 'active' ? 'inactive' : 'active';
+  db.vouchers[voucherIndex].status = newStatus;
+  db.vouchers[voucherIndex].updated_at = getISTTimestamp();
+
+  await writeDb(db);
+
+  logAdminAction(
+    req.user,
+    'TOGGLE_VOUCHER_STATUS',
+    db.vouchers[voucherIndex].name,
+    `Toggled voucher ${db.vouchers[voucherIndex].name} status to ${newStatus}`
+  );
+
+  res.json({
+    success: true,
+    message: `Voucher is now ${newStatus.toUpperCase()}`,
+    status: newStatus,
+    voucher: db.vouchers[voucherIndex]
   });
 });
 
@@ -3328,6 +3391,7 @@ app.get('/api/v1/platform-settings', (req, res) => {
       min_withdrawal_rupees: minWithdrawalRupees,
       min_withdrawal_points: minWithdrawalPoints,
       currency: ps.currency || 'INR',
+      ad_strategy: ps.ad_strategy || 'ADMOB_FIRST',
       guide_video_url: ps.guide_video_url !== undefined ? ps.guide_video_url : '',
       guide_video_title: ps.guide_video_title || 'How to Use Perkfy & Earn Rewards Daily',
       guide_video_description: ps.guide_video_description || 'Watch this video to learn how to use the app correctly, play games, and earn real rewards!',
@@ -3405,6 +3469,9 @@ app.put('/api/v1/admin/guidelines', authenticateAdmin, async (req, res) => {
   if (guide_video_title !== undefined) db.platform_settings.guide_video_title = String(guide_video_title).trim();
   if (guide_video_description !== undefined) db.platform_settings.guide_video_description = String(guide_video_description).trim();
   if (guidelines_text !== undefined) db.platform_settings.guidelines_text = String(guidelines_text).trim();
+  if (req.body.ad_strategy !== undefined && ['ADMOB_FIRST', 'UNITY_FIRST', 'UNITY_ONLY', 'ADMOB_ONLY'].includes(req.body.ad_strategy)) {
+    db.platform_settings.ad_strategy = req.body.ad_strategy;
+  }
   if (strict_policy_warning !== undefined) db.platform_settings.strict_policy_warning = String(strict_policy_warning).trim();
   if (custom_guidelines !== undefined && Array.isArray(custom_guidelines)) {
     db.platform_settings.custom_guidelines = custom_guidelines;
@@ -3458,6 +3525,9 @@ app.put('/api/v1/admin/settings', authenticateAdmin, async (req, res) => {
   if (guide_video_title !== undefined) db.platform_settings.guide_video_title = String(guide_video_title).trim();
   if (guide_video_description !== undefined) db.platform_settings.guide_video_description = String(guide_video_description).trim();
   if (guidelines_text !== undefined) db.platform_settings.guidelines_text = String(guidelines_text).trim();
+  if (req.body.ad_strategy !== undefined && ['ADMOB_FIRST', 'UNITY_FIRST', 'UNITY_ONLY', 'ADMOB_ONLY'].includes(req.body.ad_strategy)) {
+    db.platform_settings.ad_strategy = req.body.ad_strategy;
+  }
 
   const { admin_alert_emails } = req.body;
   if (admin_alert_emails !== undefined) {
@@ -3670,7 +3740,20 @@ app.get('/api/v1/admin/activities', authenticateAdmin, (req, res) => {
   let list = db.activities || [];
 
   if (type && type !== 'all') {
-    list = list.filter(a => a.type === type);
+    if (type === 'referral_only' || type === 'referrals') {
+      list = list.filter(a => a.type === 'referral' && (
+        (a.title && a.title.toLowerCase().includes('referral')) ||
+        (a.details && a.details.toLowerCase().includes('referral')) ||
+        (a.details && a.details.toLowerCase().includes('completed registration with your referral code'))
+      ));
+    } else if (type === 'signup_only' || type === 'signups') {
+      list = list.filter(a => (a.type === 'referral' || a.type === 'signup') && (
+        (a.title && (a.title.toLowerCase().includes('sign-up') || a.title.toLowerCase().includes('registered') || a.title.toLowerCase().includes('welcome'))) ||
+        (a.details && (a.details.toLowerCase().includes('welcome points') || a.details.toLowerCase().includes('account created')))
+      ));
+    } else {
+      list = list.filter(a => a.type === type);
+    }
   }
   if (status && status !== 'all') {
     list = list.filter(a => a.status === status);
@@ -4826,12 +4909,16 @@ app.post('/api/v1/withdraw/request', authenticateToken, async (req, res) => {
     return res.status(400).json({ success: false, message: 'Invalid withdrawal amount' });
   }
 
-  const minWithdrawalRupees = db.platform_settings?.min_withdrawal_rupees !== undefined ? db.platform_settings.min_withdrawal_rupees : 100;
-  const minPoints = minWithdrawalRupees * ratio;
-  if (pointsToDeduct < minPoints) {
+  const globalMinRupees = db.platform_settings?.min_withdrawal_rupees !== undefined ? db.platform_settings.min_withdrawal_rupees : 100;
+  const globalMinPoints = globalMinRupees * ratio;
+  // Dynamic minimum: checks the voucher's custom minimum (e.g. ₹250 for Zomato) or the platform default limit (₹100)
+  const voucherMinPoints = voucher.minimum_points ? Math.max(voucher.minimum_points, globalMinPoints) : globalMinPoints;
+  const voucherMinRupees = voucherMinPoints / ratio;
+
+  if (pointsToDeduct < voucherMinPoints) {
     return res.status(400).json({
       success: false,
-      message: `Minimum withdrawal is ₹${minWithdrawalRupees} (${minPoints} points). You are trying to redeem ₹${(pointsToDeduct / ratio).toFixed(2)} (${pointsToDeduct} points).`
+      message: `Minimum redemption for ${voucher.name} is ₹${voucherMinRupees.toFixed(2)} (${voucherMinPoints} points). You are trying to redeem ₹${(pointsToDeduct / ratio).toFixed(2)} (${pointsToDeduct} points).`
     });
   }
 

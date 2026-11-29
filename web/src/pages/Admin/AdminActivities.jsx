@@ -152,12 +152,13 @@ export default function AdminActivities() {
             }}
           >
             <option value="all">Activity Type: All</option>
+            <option value="referral_only">🎁 Referral Rewards (Invited Friends)</option>
+            <option value="signup_only">✨ Signups & Welcome Bonus</option>
             <option value="attendance">Daily Attendance</option>
             <option value="spin">Spin & Win</option>
             <option value="ad">Ads Watched</option>
             <option value="withdrawal">Withdrawals</option>
             <option value="voucher">Voucher Redemptions</option>
-            <option value="referral">Signups / Bonus</option>
             <option value="adjustment">Admin Adjustments</option>
           </select>
 
