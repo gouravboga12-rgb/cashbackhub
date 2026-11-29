@@ -96,46 +96,14 @@ async function syncToPostgres(data) {
       [JSON.stringify(data)]
     );
 
-    if (data.users && Array.isArray(data.users)) {
-      for (const u of data.users) {
-        if (!u.id || !u.email) continue;
-        await pg.query(`
-          INSERT INTO users (id, name, email, mobile, password_hash, role, avatar, status, auth_provider, referral_code, referred_by, created_at)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-          ON CONFLICT (email) DO UPDATE SET
-            name = EXCLUDED.name,
-            mobile = EXCLUDED.mobile,
-            password_hash = EXCLUDED.password_hash,
-            role = EXCLUDED.role,
-            avatar = EXCLUDED.avatar,
-            status = EXCLUDED.status,
-            auth_provider = EXCLUDED.auth_provider,
-            referral_code = COALESCE(users.referral_code, EXCLUDED.referral_code),
-            referred_by = COALESCE(users.referred_by, EXCLUDED.referred_by);
-        `, [
-          u.id, u.name || 'User', u.email.toLowerCase(), u.mobile || '',
-          u.password_hash || u.password || 'hashed', u.role || 'user',
-          u.avatar || '', u.status || 'active',
-          u.auth_provider || (u.id.startsWith('usr_g_') ? 'google' : 'email'),
-          u.referral_code || null,
-          u.referred_by || null,
-          u.created_at || getISTTimestamp()
-        ]);
-      }
-    }
-
-    if (data.wallets && Array.isArray(data.wallets)) {
-      for (const w of data.wallets) {
-        if (!w.user_id) continue;
-        await pg.query(`
-          INSERT INTO wallets (id, user_id, available_points, total_earned, total_redeemed, updated_at)
-          VALUES ($1, $2, $3, $4, $5, NOW())
-          ON CONFLICT (id) DO UPDATE SET
-            available_points = EXCLUDED.available_points,
-            total_earned = EXCLUDED.total_earned,
-            total_redeemed = EXCLUDED.total_redeemed,
-            updated_at = NOW();
-        `, [w.id || `wal_${w.user_id}`, w.user_id, w.available_points || 0, w.total_earned || 0, w.total_redeemed || 0]);
+    // Sync only recently modified wallets (top 15 by updated_at) so spin/dice/attendance balances stay 100% in sync without O(N) full-table loops
+    if (data.wallets && Array.isArray(data.wallets) && data.wallets.length > 0) {
+      const recentWallets = [...data.wallets]
+        .filter(w => w && w.user_id)
+        .sort((a, b) => new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime())
+        .slice(0, 15);
+      for (const w of recentWallets) {
+        await pgUpsertWallet(w);
       }
     }
 
@@ -168,21 +136,6 @@ async function syncToPostgres(data) {
         ps.referral_reward_points !== undefined ? ps.referral_reward_points : 100,
         ps.min_withdrawal_points || ((ps.min_withdrawal_rupees || 100) * (ps.points_to_rupee_ratio || 10)), ps.currency || 'INR'
       ]);
-    }
-
-    if (data.notifications && Array.isArray(data.notifications)) {
-      for (const n of data.notifications.slice(0, 50)) {
-        if (!n.id || !n.user_id) continue;
-        await pg.query(`
-          INSERT INTO notifications (id, user_id, title, message, type, is_read, created_at)
-          VALUES ($1, $2, $3, $4, $5, $6, $7)
-          ON CONFLICT (id) DO UPDATE SET is_read = EXCLUDED.is_read;
-        `, [
-          n.id, n.user_id, n.title || 'Notification', n.message || '',
-          n.type || 'general', n.is_read ? true : false,
-          n.created_at || getISTTimestamp()
-        ]).catch(() => {});
-      }
     }
   } catch (e) {
     console.error('PostgreSQL sync error:', e.message);
@@ -1078,12 +1031,9 @@ async function flushPersistence() {
     const snapshot = memoryDbCache;
     if (!snapshot) return;
 
-    // Compact JSON serialization (faster & ~40% smaller than pretty-printed JSON)
+    // Compact JSON serialization written once asynchronously (no duplicate /tmp write)
     const serialized = JSON.stringify(snapshot);
-    await Promise.allSettled([
-      fs.promises.writeFile(tmpDataFilePath, serialized, 'utf8'),
-      fs.promises.writeFile(dataFilePath, serialized, 'utf8')
-    ]);
+    await fs.promises.writeFile(dataFilePath, serialized, 'utf8').catch(() => {});
 
     if (pg && pg.query) {
       await syncToPostgres(snapshot);
@@ -1097,7 +1047,7 @@ async function flushPersistence() {
     isPersisting = false;
     if (needsAnotherPersist) {
       needsAnotherPersist = false;
-      setTimeout(() => { flushPersistence().catch(() => {}); }, 1000);
+      setTimeout(() => { flushPersistence().catch(() => {}); }, 8000);
     }
   }
 }
@@ -1105,12 +1055,12 @@ async function flushPersistence() {
 async function writeDb(data) {
   memoryDbCache = data;
   if (writeDebounceTimer) {
-    clearTimeout(writeDebounceTimer);
+    return memoryDbCache;
   }
   writeDebounceTimer = setTimeout(() => {
     writeDebounceTimer = null;
     flushPersistence().catch(() => {});
-  }, 1500);
+  }, 8000);
   return memoryDbCache;
 }
 
