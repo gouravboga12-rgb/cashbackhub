@@ -8,7 +8,7 @@ import * as Notifications from 'expo-notifications';
 import { AuthProvider } from './src/context/AuthContext';
 import AppNavigator from './src/navigation/AppNavigator';
 import { setupNotificationChannels, playNotificationAudio, showInAppNotification } from './src/services/notificationService';
-import { initAdService, preloadAppOpenAd } from './src/services/adService';
+import { initAdService } from './src/services/adService';
 import { COLORS } from './src/theme';
 
 export const navigationRef = createNavigationContainerRef<any>();
@@ -18,10 +18,8 @@ export default function App() {
     // Initialize notification channels with custom sound alert chime
     setupNotificationChannels();
 
-    // Initialize Google AdMob SDK and preload assets silently in background
-    initAdService().then(() => {
-      preloadAppOpenAd();
-    }).catch(() => {});
+    // Initialize Dual Ad Engines (AdMob + Unity Ads) and daily switch state
+    initAdService().catch(() => {});
 
     // Foreground notification listener: show in-app banner toast + chime
     const subscription = Notifications.addNotificationReceivedListener((notification) => {
