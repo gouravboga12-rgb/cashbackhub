@@ -27,7 +27,7 @@ function getISTDateString(offsetMs = 0) {
   return getISTTimestamp(offsetMs).split('T')[0];
 }
 
-// Live in-memory cache synchronized with PostgreSQL cloud and data.json
+// Live in-memory cache synchronized with pure PostgreSQL tables (no JSONB state blob)
 let memoryDbCache = null;
 let hasHydratedFromPostgres = false;
 
@@ -35,18 +35,50 @@ async function syncFromPostgres(force = false) {
   if (hasHydratedFromPostgres && memoryDbCache && !force) return memoryDbCache;
   if (!pg || !pg.query) return null;
   try {
-    const [usersRes, walletsRes, txsRes, settingsRes, stateRes, notifsRes] = await Promise.all([
+    const [
+      usersRes,
+      walletsRes,
+      vouchersRes,
+      withdrawalsRes,
+      spinCfgRes,
+      adsRes,
+      settingsRes,
+      kvRes,
+      socialRes,
+      pushTokensRes,
+      txsRes,
+      activitiesRes,
+      notifsRes,
+      auditRes,
+      attendanceRes,
+      spinsRes,
+      adCompRes,
+      diceRes,
+      mbRes
+    ] = await Promise.all([
       pg.query('SELECT * FROM users ORDER BY created_at DESC'),
       pg.query('SELECT * FROM wallets'),
-      pg.query('SELECT * FROM wallet_transactions ORDER BY created_at DESC LIMIT 100'),
+      pg.query('SELECT * FROM vouchers'),
+      pg.query('SELECT * FROM withdrawals ORDER BY created_at DESC'),
+      pg.query('SELECT * FROM spin_configurations'),
+      pg.query('SELECT * FROM advertisements'),
       pg.query("SELECT * FROM platform_settings WHERE id = 'global_settings' LIMIT 1"),
-      pg.query("SELECT data FROM perkfy_app_state WHERE id = 'main_state' LIMIT 1"),
-      pg.query('SELECT * FROM notifications ORDER BY created_at DESC LIMIT 200').catch(() => ({ rows: [] }))
+      pg.query('SELECT key, value FROM app_settings_kv').catch(() => ({ rows: [] })),
+      pg.query('SELECT * FROM social_connects ORDER BY created_at DESC').catch(() => ({ rows: [] })),
+      pg.query('SELECT user_id, token, platform, updated_at FROM user_push_tokens').catch(() => ({ rows: [] })),
+      pg.query('SELECT * FROM wallet_transactions ORDER BY created_at DESC LIMIT 100'),
+      pg.query('SELECT * FROM activities ORDER BY created_at DESC LIMIT 200').catch(() => ({ rows: [] })),
+      pg.query('SELECT * FROM notifications ORDER BY created_at DESC LIMIT 100').catch(() => ({ rows: [] })),
+      pg.query('SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT 100').catch(() => ({ rows: [] })),
+      pg.query("SELECT * FROM attendance WHERE created_at >= NOW() - INTERVAL '7 days' ORDER BY created_at DESC").catch(() => ({ rows: [] })),
+      pg.query("SELECT * FROM spin_history WHERE created_at >= NOW() - INTERVAL '2 days' ORDER BY created_at DESC").catch(() => ({ rows: [] })),
+      pg.query("SELECT * FROM ad_completions WHERE created_at >= NOW() - INTERVAL '2 days' ORDER BY created_at DESC").catch(() => ({ rows: [] })),
+      pg.query("SELECT * FROM dice_rolls WHERE created_at >= NOW() - INTERVAL '2 days' ORDER BY created_at DESC").catch(() => ({ rows: [] })),
+      pg.query("SELECT * FROM mystery_box_claims WHERE created_at >= NOW() - INTERVAL '7 days' ORDER BY created_at DESC").catch(() => ({ rows: [] }))
     ]);
 
-    const currentLocal = readDb();
-    const stateData = (stateRes.rows && stateRes.rows[0] && stateRes.rows[0].data) ? stateRes.rows[0].data : {};
-    const baseData = { ...currentLocal, ...stateData };
+    const currentLocal = memoryDbCache ? { ...memoryDbCache } : ensureDice({ ...initialData });
+    const baseData = { ...currentLocal };
 
     if (usersRes.rows && usersRes.rows.length > 0) {
       baseData.users = usersRes.rows;
@@ -67,58 +99,83 @@ async function syncFromPostgres(force = false) {
           const code = genCode(existingCodes);
           u.referral_code = code;
           existingCodes.push(code);
-          if (pg && pg.query) {
-            pg.query('UPDATE users SET referral_code = $1 WHERE id = $2', [code, u.id]).catch(() => {});
-          }
+          pg.query('UPDATE users SET referral_code = $1 WHERE id = $2', [code, u.id]).catch(() => {});
         }
       }
     }
     if (walletsRes.rows && walletsRes.rows.length > 0) baseData.wallets = walletsRes.rows;
-    if (txsRes.rows && txsRes.rows.length > 0) baseData.wallet_transactions = txsRes.rows;
-    if (notifsRes && notifsRes.rows) baseData.notifications = notifsRes.rows;
-    if (!baseData.notifications) baseData.notifications = [];
+    if (vouchersRes.rows && vouchersRes.rows.length > 0) {
+      baseData.vouchers = vouchersRes.rows.map(v => ({
+        ...v,
+        image_url: v.image_url || (typeof v.logo === 'string' && (v.logo.startsWith('http') || v.logo.startsWith('data:') || v.logo.startsWith('/')) ? v.logo : ''),
+        minimum_points: v.minimum_points || 100,
+        denominations: Array.isArray(v.denominations) ? v.denominations : [100, 200, 500, 1000, 2500, 5000]
+      }));
+    }
+    if (withdrawalsRes.rows) baseData.withdrawals = withdrawalsRes.rows;
+    if (spinCfgRes.rows && spinCfgRes.rows.length > 0) baseData.spin_configurations = spinCfgRes.rows;
+    if (adsRes.rows && adsRes.rows.length > 0) baseData.advertisements = adsRes.rows;
+    if (socialRes.rows) baseData.social_connects = socialRes.rows;
+    if (txsRes.rows) baseData.wallet_transactions = txsRes.rows;
+    if (activitiesRes.rows) baseData.activities = activitiesRes.rows;
+    if (notifsRes.rows) baseData.notifications = notifsRes.rows;
+    if (auditRes.rows) baseData.audit_logs = auditRes.rows;
+    if (attendanceRes.rows) baseData.attendance = attendanceRes.rows;
+    if (spinsRes.rows) baseData.spin_history = spinsRes.rows;
+    if (adCompRes.rows) baseData.ad_completions = adCompRes.rows;
+    if (diceRes.rows) baseData.dice_rolls = diceRes.rows;
+    if (mbRes.rows) baseData.mystery_box_claims = mbRes.rows;
+
+    if (pushTokensRes.rows && pushTokensRes.rows.length > 0) {
+      const tokenMap = {};
+      for (const row of pushTokensRes.rows) {
+        if (row.user_id && row.token) {
+          tokenMap[row.user_id] = row;
+        }
+      }
+      baseData.user_push_tokens = tokenMap;
+    }
+
     if (settingsRes.rows && settingsRes.rows.length > 0) {
       baseData.platform_settings = { ...(baseData.platform_settings || {}), ...settingsRes.rows[0] };
     }
 
-    memoryDbCache = baseData;
+    if (kvRes.rows && kvRes.rows.length > 0) {
+      for (const row of kvRes.rows) {
+        if (row.key === 'platform_settings_extra' && row.value && typeof row.value === 'object') {
+          baseData.platform_settings = { ...(baseData.platform_settings || {}), ...row.value };
+        } else if (row.key === 'dice_settings' && row.value && typeof row.value === 'object' && Object.keys(row.value).length > 0) {
+          baseData.dice_settings = row.value;
+        } else if (row.key === 'mystery_box_settings' && row.value && typeof row.value === 'object' && Object.keys(row.value).length > 0) {
+          baseData.mystery_box_settings = row.value;
+        }
+      }
+    }
+
+    memoryDbCache = ensureDice(baseData);
     hasHydratedFromPostgres = true;
     return memoryDbCache;
   } catch (err) {
+    console.warn('syncFromPostgres warning:', err.message);
     return null;
+  }
+}
+
+async function pgUpsertAppConfig(key, value) {
+  if (!pg || !pg.query || !key) return;
+  try {
+    await pg.query(
+      'INSERT INTO app_settings_kv (key, value, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()',
+      [key, JSON.stringify(value || {})]
+    );
+  } catch (e) {
+    console.warn('pgUpsertAppConfig warning:', e.message);
   }
 }
 
 async function syncToPostgres(data) {
   if (!pg || !pg.query || !data) return;
   try {
-    await pg.query(
-      "INSERT INTO perkfy_app_state (id, data, updated_at) VALUES ('main_state', $1, NOW()) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()",
-      [JSON.stringify(data)]
-    );
-
-    // Sync recently created users first so wallet FK constraints always succeed
-    if (data.users && Array.isArray(data.users) && data.users.length > 0) {
-      const recentUsers = [...data.users]
-        .filter(u => u && u.id && u.email)
-        .sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime())
-        .slice(0, 20);
-      for (const u of recentUsers) {
-        await pgUpsertUser(u);
-      }
-    }
-
-    // Sync only recently modified wallets (top 25 by updated_at) so spin/dice/attendance balances stay 100% in sync without O(N) full-table loops
-    if (data.wallets && Array.isArray(data.wallets) && data.wallets.length > 0) {
-      const recentWallets = [...data.wallets]
-        .filter(w => w && w.user_id)
-        .sort((a, b) => new Date(b.updated_at || 0).getTime() - new Date(a.updated_at || 0).getTime())
-        .slice(0, 25);
-      for (const w of recentWallets) {
-        await pgUpsertWallet(w);
-      }
-    }
-
     if (data.platform_settings) {
       const ps = data.platform_settings;
       await pg.query(`
@@ -152,6 +209,26 @@ async function syncToPostgres(data) {
         ps.min_withdrawal_points !== undefined ? ps.min_withdrawal_points : ((ps.min_withdrawal_rupees || 100) * (ps.points_to_rupee_ratio || 10)),
         ps.currency || 'INR'
       ]);
+
+      const psExtra = {
+        min_withdrawal_rupees: ps.min_withdrawal_rupees !== undefined ? ps.min_withdrawal_rupees : 100,
+        ad_strategy: ps.ad_strategy || 'ADMOB_FIRST',
+        guide_video_url: ps.guide_video_url || '',
+        guide_video_title: ps.guide_video_title || 'How to Use Perkfy & Earn Rewards Daily',
+        guide_video_description: ps.guide_video_description || 'Watch this video to learn how to use the app correctly, play games, and earn real rewards!',
+        guidelines_text: ps.guidelines_text || '',
+        strict_policy_warning: ps.strict_policy_warning || '🚨 Strict Fair Play Policy: 1 Device = 1 Account Only. Using multiple accounts or phone numbers on the same device will lead to permanent account suspension and cancellation of all reward withdrawals.',
+        custom_guidelines: Array.isArray(ps.custom_guidelines) ? ps.custom_guidelines : [],
+        admin_alert_emails: Array.isArray(ps.admin_alert_emails) ? ps.admin_alert_emails : ['chvs2026@gmail.com']
+      };
+      await pgUpsertAppConfig('platform_settings_extra', psExtra);
+    }
+
+    if (data.dice_settings) {
+      await pgUpsertAppConfig('dice_settings', data.dice_settings);
+    }
+    if (data.mystery_box_settings) {
+      await pgUpsertAppConfig('mystery_box_settings', data.mystery_box_settings);
     }
   } catch (e) {
     console.error('PostgreSQL sync error:', e.message);
@@ -1163,6 +1240,147 @@ async function pgDeleteActivity(id) {
   }
 }
 
+async function pgInsertAttendance(rec) {
+  if (!pg || !pg.query || !rec || !rec.id || !rec.user_id) return;
+  try {
+    await pg.query(`
+      INSERT INTO attendance (id, user_id, user_name, user_email, check_in_date, reward_points, streak_days, ad_watched_reward, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      ON CONFLICT (id) DO NOTHING;
+    `, [
+      rec.id, rec.user_id, rec.user_name || '', rec.user_email || '',
+      rec.check_in_date || getISTDateString(), rec.reward_points || 0,
+      rec.streak_days || 1, Boolean(rec.ad_watched_reward), rec.created_at || getISTTimestamp()
+    ]);
+  } catch (e) {
+    console.warn('pgInsertAttendance warning:', e.message);
+  }
+}
+
+async function pgInsertSpinHistory(rec) {
+  if (!pg || !pg.query || !rec || !rec.id || !rec.user_id) return;
+  try {
+    await pg.query(`
+      INSERT INTO spin_history (id, user_id, user_name, winning_slice_id, reward_points, cost_points, status, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      ON CONFLICT (id) DO NOTHING;
+    `, [
+      rec.id, rec.user_id, rec.user_name || '', rec.winning_slice_id || '',
+      rec.reward_points || 0, rec.cost_points || 0, rec.status || 'Completed',
+      rec.created_at || getISTTimestamp()
+    ]);
+  } catch (e) {
+    console.warn('pgInsertSpinHistory warning:', e.message);
+  }
+}
+
+async function pgInsertAdCompletion(rec) {
+  if (!pg || !pg.query || !rec || !rec.id || !rec.user_id) return;
+  try {
+    await pg.query(`
+      INSERT INTO ad_completions (id, user_id, ad_id, completion_date, verification_status, reward_points, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7)
+      ON CONFLICT (id) DO NOTHING;
+    `, [
+      rec.id, rec.user_id, rec.ad_id || '', rec.completion_date || getISTDateString(),
+      rec.verification_status || 'verified', rec.reward_points || 10,
+      rec.created_at || getISTTimestamp()
+    ]);
+  } catch (e) {
+    console.warn('pgInsertAdCompletion warning:', e.message);
+  }
+}
+
+async function pgInsertDiceRoll(rec) {
+  if (!pg || !pg.query || !rec || !rec.id || !rec.user_id) return;
+  try {
+    await pg.query(`
+      INSERT INTO dice_rolls (id, user_id, user_name, user_email, face, label, reward_points, ad_id, ad_title, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      ON CONFLICT (id) DO NOTHING;
+    `, [
+      rec.id, rec.user_id, rec.user_name || '', rec.user_email || '',
+      rec.face || 1, rec.label || '', rec.reward_points || 0,
+      rec.ad_id || '', rec.ad_title || '', rec.created_at || getISTTimestamp()
+    ]);
+  } catch (e) {
+    console.warn('pgInsertDiceRoll warning:', e.message);
+  }
+}
+
+async function pgInsertMysteryBoxClaim(rec) {
+  if (!pg || !pg.query || !rec || !rec.id || !rec.user_id) return;
+  try {
+    await pg.query(`
+      INSERT INTO mystery_box_claims (id, user_id, user_name, user_email, points_awarded, tier, tier_label, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      ON CONFLICT (id) DO NOTHING;
+    `, [
+      rec.id, rec.user_id, rec.user_name || '', rec.user_email || '',
+      rec.points_awarded || 0, rec.tier || 'tier1', rec.tier_label || '',
+      rec.created_at || getISTTimestamp()
+    ]);
+  } catch (e) {
+    console.warn('pgInsertMysteryBoxClaim warning:', e.message);
+  }
+}
+
+async function pgInsertSocialConnect(rec) {
+  if (!pg || !pg.query || !rec || !rec.id || !rec.user_id) return;
+  try {
+    await pg.query(`
+      INSERT INTO social_connects (id, user_id, user_name, user_email, platform, reward_points, created_at)
+      VALUES ($1, $2, $3, $4, $5, $6, $7)
+      ON CONFLICT (id) DO NOTHING;
+    `, [
+      rec.id, rec.user_id, rec.user_name || '', rec.user_email || '',
+      (rec.platform || '').toLowerCase(), rec.reward_points || 0,
+      rec.created_at || getISTTimestamp()
+    ]);
+  } catch (e) {
+    console.warn('pgInsertSocialConnect warning:', e.message);
+  }
+}
+
+async function pgInsertAuditLog(entry) {
+  if (!pg || !pg.query || !entry || !entry.id) return;
+  try {
+    await pg.query(`
+      INSERT INTO audit_logs (id, admin_id, admin_email, action, target, details, timestamp)
+      VALUES ($1, $2, $3, $4, $5, $6, $7)
+      ON CONFLICT (id) DO NOTHING;
+    `, [
+      entry.id, entry.admin_id || 'admin', entry.admin_email || '',
+      entry.action || '', entry.target || '', entry.details || '',
+      entry.timestamp || getISTTimestamp()
+    ]);
+  } catch (e) {
+    console.warn('pgInsertAuditLog warning:', e.message);
+  }
+}
+
+async function pgClearAuditLogs() {
+  if (!pg || !pg.query) return;
+  try {
+    await pg.query('DELETE FROM audit_logs');
+  } catch (e) {
+    console.warn('pgClearAuditLogs warning:', e.message);
+  }
+}
+
+function trimInMemoryCache(data) {
+  if (!data || typeof data !== 'object') return;
+  if (Array.isArray(data.activities) && data.activities.length > 200) data.activities.length = 200;
+  if (Array.isArray(data.audit_logs) && data.audit_logs.length > 100) data.audit_logs.length = 100;
+  if (Array.isArray(data.wallet_transactions) && data.wallet_transactions.length > 200) data.wallet_transactions.length = 200;
+  if (Array.isArray(data.notifications) && data.notifications.length > 200) data.notifications.length = 200;
+  if (Array.isArray(data.attendance) && data.attendance.length > 500) data.attendance.length = 500;
+  if (Array.isArray(data.spin_history) && data.spin_history.length > 500) data.spin_history.length = 500;
+  if (Array.isArray(data.ad_completions) && data.ad_completions.length > 500) data.ad_completions.length = 500;
+  if (Array.isArray(data.dice_rolls) && data.dice_rolls.length > 500) data.dice_rolls.length = 500;
+  if (Array.isArray(data.mystery_box_claims) && data.mystery_box_claims.length > 500) data.mystery_box_claims.length = 500;
+}
+
 // Debounced, single-flight background persistence queue (prevents CPU/RAM spikes & 502s under concurrent traffic)
 let writeDebounceTimer = null;
 let isPersisting = false;
@@ -1202,6 +1420,7 @@ async function flushPersistence() {
 }
 
 async function writeDb(data) {
+  trimInMemoryCache(data);
   memoryDbCache = data;
   if (writeDebounceTimer) {
     return memoryDbCache;
@@ -1214,6 +1433,7 @@ async function writeDb(data) {
 }
 
 async function writeDbImmediate(data) {
+  trimInMemoryCache(data);
   memoryDbCache = data;
   if (writeDebounceTimer) {
     clearTimeout(writeDebounceTimer);
@@ -1221,8 +1441,9 @@ async function writeDbImmediate(data) {
   }
   if (pg && pg.query) {
     await syncToPostgres(data);
+  } else {
+    await flushPersistence();
   }
-  await flushPersistence();
   return memoryDbCache;
 }
 
@@ -1239,6 +1460,8 @@ function logAdminAction(adminUser, action, target, details) {
     timestamp: getISTTimestamp()
   };
   db.audit_logs.unshift(logEntry);
+  if (db.audit_logs.length > 100) db.audit_logs.length = 100;
+  pgInsertAuditLog(logEntry).catch(() => {});
   writeDb(db).catch(() => {});
   return logEntry;
 }
@@ -1253,6 +1476,7 @@ function recordActivity(activity) {
     ...activity
   };
   db.activities.unshift(act);
+  if (db.activities.length > 200) db.activities.length = 200;
   pgInsertActivity(act).catch(() => {});
   writeDb(db).catch(() => {});
   return act;
@@ -1273,6 +1497,15 @@ module.exports = {
   pgUpsertVoucher,
   pgDeleteVoucher,
   pgSyncSpinConfigurations,
+  pgInsertAttendance,
+  pgInsertSpinHistory,
+  pgInsertAdCompletion,
+  pgInsertDiceRoll,
+  pgInsertMysteryBoxClaim,
+  pgInsertSocialConnect,
+  pgInsertAuditLog,
+  pgClearAuditLogs,
+  pgUpsertAppConfig,
   logAdminAction,
   recordActivity,
   syncFromSupabase,

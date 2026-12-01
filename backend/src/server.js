@@ -5,7 +5,17 @@ const helmet = require('helmet');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const { OAuth2Client } = require('google-auth-library');
-const { readDb, writeDb, writeDbImmediate, pgUpsertUser, pgUpsertWallet, pgInsertTransaction, pgUpsertWithdrawal, pgUpsertVoucher, pgDeleteVoucher, pgSyncSpinConfigurations, pgUpdateActivity, pgDeleteActivity, logAdminAction, recordActivity, syncFromSupabase, getISTTimestamp, getISTDateString } = require('./db');
+const {
+  readDb, writeDb, writeDbImmediate,
+  pgUpsertUser, pgUpsertWallet, pgInsertTransaction, pgUpsertWithdrawal,
+  pgUpsertVoucher, pgDeleteVoucher, pgSyncSpinConfigurations,
+  pgUpdateActivity, pgDeleteActivity,
+  pgInsertAttendance, pgInsertSpinHistory, pgInsertAdCompletion,
+  pgInsertDiceRoll, pgInsertMysteryBoxClaim, pgInsertSocialConnect,
+  pgInsertAuditLog, pgClearAuditLogs, pgUpsertAppConfig,
+  logAdminAction, recordActivity, syncFromSupabase, getISTTimestamp, getISTDateString
+} = require('./db');
+const pg = require('./postgres');
 const { supabase } = require('./supabase');
 const { sendSignUpOtpEmail, sendPasswordResetOtpEmail, sendAdminWithdrawalAlertEmail } = require('./mailer');
 const https = require('https');
@@ -1126,6 +1136,11 @@ app.delete('/api/v1/users/self', authenticateToken, async (req, res) => {
           pgClient.query('DELETE FROM attendance WHERE user_id = $1', [userId]),
           pgClient.query('DELETE FROM spin_history WHERE user_id = $1', [userId]),
           pgClient.query('DELETE FROM ad_history WHERE user_id = $1', [userId]),
+          pgClient.query('DELETE FROM ad_completions WHERE user_id = $1', [userId]),
+          pgClient.query('DELETE FROM dice_rolls WHERE user_id = $1', [userId]),
+          pgClient.query('DELETE FROM mystery_box_claims WHERE user_id = $1', [userId]),
+          pgClient.query('DELETE FROM social_connects WHERE user_id = $1', [userId]),
+          pgClient.query('DELETE FROM activities WHERE user_id = $1', [userId]),
           pgClient.query('DELETE FROM notifications WHERE user_id = $1', [userId]),
           pgClient.query('DELETE FROM withdrawals WHERE user_id = $1', [userId]),
           pgClient.query('DELETE FROM users WHERE id = $1', [userId])
@@ -1178,8 +1193,18 @@ app.delete('/api/v1/users/self', authenticateToken, async (req, res) => {
     if (db.dice_rolls) {
       db.dice_rolls = db.dice_rolls.filter(d => d.user_id !== userId);
     }
-
-    await writeDb(db);
+    if (db.mystery_box_claims) {
+      db.mystery_box_claims = db.mystery_box_claims.filter(m => m.user_id !== userId);
+    }
+    if (db.social_connects) {
+      db.social_connects = db.social_connects.filter(s => s.user_id !== userId);
+    }
+    if (db.ad_completions) {
+      db.ad_completions = db.ad_completions.filter(c => c.user_id !== userId);
+    }
+    if (db.activities) {
+      db.activities = db.activities.filter(a => a.user_id !== userId);
+    }
 
     try {
       logAdminAction(
@@ -2278,6 +2303,11 @@ app.delete('/api/v1/admin/users/:id', authenticateAdmin, async (req, res) => {
       await pgClient.query('DELETE FROM attendance WHERE user_id = $1', [id]).catch(() => {});
       await pgClient.query('DELETE FROM spin_history WHERE user_id = $1', [id]).catch(() => {});
       await pgClient.query('DELETE FROM ad_history WHERE user_id = $1', [id]).catch(() => {});
+      await pgClient.query('DELETE FROM ad_completions WHERE user_id = $1', [id]).catch(() => {});
+      await pgClient.query('DELETE FROM dice_rolls WHERE user_id = $1', [id]).catch(() => {});
+      await pgClient.query('DELETE FROM mystery_box_claims WHERE user_id = $1', [id]).catch(() => {});
+      await pgClient.query('DELETE FROM social_connects WHERE user_id = $1', [id]).catch(() => {});
+      await pgClient.query('DELETE FROM activities WHERE user_id = $1', [id]).catch(() => {});
       await pgClient.query('DELETE FROM withdrawals WHERE user_id = $1', [id]).catch(() => {});
       if (targetEmail) {
         await pgClient.query('DELETE FROM otps WHERE LOWER(email) = $1', [targetEmail]).catch(() => {});
@@ -2322,10 +2352,11 @@ app.delete('/api/v1/admin/users/:id', authenticateAdmin, async (req, res) => {
   db.attendance = (db.attendance || []).filter(a => a.user_id !== id && (!targetEmail || a.user_email?.toLowerCase() !== targetEmail));
   db.ad_completions = (db.ad_completions || []).filter(c => c.user_id !== id);
   db.spin_history = (db.spin_history || []).filter(s => s.user_id !== id);
+  db.dice_rolls = (db.dice_rolls || []).filter(d => d.user_id !== id);
+  db.mystery_box_claims = (db.mystery_box_claims || []).filter(m => m.user_id !== id);
+  db.social_connects = (db.social_connects || []).filter(s => s.user_id !== id);
   db.activities = (db.activities || []).filter(a => a.user_id !== id && (!targetEmail || a.user_email?.toLowerCase() !== targetEmail));
   db.withdrawals = (db.withdrawals || []).filter(w => w.user_id !== id && (!targetEmail || w.user_details?.email?.toLowerCase() !== targetEmail));
-
-  await writeDbImmediate(db);
 
   logAdminAction(
     req.user,
@@ -2632,26 +2663,38 @@ app.get('/api/v1/admin/dashboard/stats', authenticateAdmin, async (req, res) => 
   let wallets = db.wallets || [];
   let txs = db.wallet_transactions || [];
   let withdrawals = db.withdrawals || [];
-  const attendance = db.attendance || [];
-  const spinHistory = db.spin_history || [];
-  const adHistory = db.ad_completions || [];
-  const vouchers = db.vouchers || [];
-  const activities = (db.activities || []).slice(0, 8);
-  const auditLogs = (db.audit_logs || []).slice(0, 6);
+  let attendance = db.attendance || [];
+  let spinHistory = db.spin_history || [];
+  let adHistory = db.ad_completions || [];
+  let vouchers = db.vouchers || [];
+  let activities = (db.activities || []).slice(0, 8);
+  let auditLogs = (db.audit_logs || []).slice(0, 6);
 
   try {
     const pgClient = require('./postgres');
     if (pgClient && pgClient.query) {
-      const [usersRes, walletsRes, txsRes, wdRes] = await Promise.all([
+      const [usersRes, walletsRes, txsRes, wdRes, attRes, spinRes, adRes, voucherRes, actRes, auditRes] = await Promise.all([
         pgClient.query('SELECT id, role, email, name, created_at FROM users'),
         pgClient.query('SELECT user_id, available_points, total_earned, total_redeemed FROM wallets'),
         pgClient.query('SELECT user_id, points, type, created_at FROM wallet_transactions'),
-        pgClient.query('SELECT id, user_id, points, rupee_value, status, created_at FROM withdrawals').catch(() => ({ rows: [] }))
+        pgClient.query('SELECT id, user_id, points, rupee_value, status, created_at FROM withdrawals').catch(() => ({ rows: [] })),
+        pgClient.query("SELECT user_id, check_in_date, created_at FROM attendance WHERE created_at >= NOW() - INTERVAL '8 days'").catch(() => ({ rows: null })),
+        pgClient.query("SELECT user_id, created_at FROM spin_history WHERE created_at >= NOW() - INTERVAL '8 days'").catch(() => ({ rows: null })),
+        pgClient.query("SELECT user_id, completion_date, created_at FROM ad_completions WHERE created_at >= NOW() - INTERVAL '8 days'").catch(() => ({ rows: null })),
+        pgClient.query('SELECT inventory_count FROM vouchers').catch(() => ({ rows: null })),
+        pgClient.query('SELECT id, user_id, user_name, user_email, type, title, points, status, details, created_at FROM activities ORDER BY created_at DESC LIMIT 8').catch(() => ({ rows: null })),
+        pgClient.query('SELECT id, admin_id, admin_email, action, target, details, timestamp FROM audit_logs ORDER BY timestamp DESC LIMIT 6').catch(() => ({ rows: null }))
       ]);
 
       if (usersRes.rows && usersRes.rows.length > 0) users = usersRes.rows;
       if (walletsRes.rows && walletsRes.rows.length > 0) wallets = walletsRes.rows;
       if (txsRes.rows && txsRes.rows.length > 0) txs = txsRes.rows;
+      if (attRes.rows !== null) attendance = attRes.rows;
+      if (spinRes.rows !== null) spinHistory = spinRes.rows;
+      if (adRes.rows !== null) adHistory = adRes.rows;
+      if (voucherRes.rows !== null) vouchers = voucherRes.rows;
+      if (actRes.rows !== null) activities = actRes.rows;
+      if (auditRes.rows !== null) auditLogs = auditRes.rows;
 
       const wdMap = new Map();
       for (const w of withdrawals) wdMap.set(w.id, w);
@@ -2776,18 +2819,96 @@ app.get('/api/v1/admin/dashboard/stats', authenticateAdmin, async (req, res) => 
 // ----------------------------------------------------
 
 app.get('/api/v1/admin/attendance', authenticateAdmin, async (req, res) => {
-  let db;
+  const db = readDb();
+  const todayStr = getISTDateString();
+  const rewardRate = db.platform_settings?.attendance_reward_points || 10;
+
   try {
-    db = await syncFromSupabase();
-  } catch (e) {
-    db = readDb();
+    const [usersRes, aggAttRes, todayAdsRes, recentAttRes] = await Promise.all([
+      pg.query("SELECT id, name, email, mobile, avatar FROM users WHERE COALESCE(role, 'user') != 'admin' ORDER BY created_at DESC"),
+      pg.query(
+        `SELECT
+           user_id,
+           LOWER(COALESCE(user_email, '')) AS email,
+           COUNT(*)::int AS total_days,
+           BOOL_OR(check_in_date = $1) AS completed_today,
+           MAX(created_at) AS last_check_in,
+           MAX(streak_days) AS streak_days,
+           BOOL_OR(check_in_date = $1 AND COALESCE(ad_watched_reward, false)) AS ad_watched_today
+         FROM attendance
+         GROUP BY user_id, LOWER(COALESCE(user_email, ''))`,
+        [todayStr]
+      ),
+      pg.query('SELECT DISTINCT user_id FROM ad_completions WHERE completion_date = $1', [todayStr]),
+      pg.query('SELECT * FROM attendance ORDER BY created_at DESC LIMIT 50')
+    ]);
+
+    const attByUserId = new Map();
+    const attByEmail = new Map();
+    for (const row of aggAttRes.rows) {
+      if (row.user_id) {
+        const cur = attByUserId.get(row.user_id) || { total_days: 0, completed_today: false, last_check_in: null, streak_days: 0, ad_watched_today: false };
+        cur.total_days += Number(row.total_days || 0);
+        cur.completed_today = cur.completed_today || Boolean(row.completed_today);
+        cur.ad_watched_today = cur.ad_watched_today || Boolean(row.ad_watched_today);
+        if (!cur.last_check_in || (row.last_check_in && new Date(row.last_check_in) > new Date(cur.last_check_in))) {
+          cur.last_check_in = row.last_check_in;
+          cur.streak_days = Number(row.streak_days || cur.streak_days || 0);
+        }
+        attByUserId.set(row.user_id, cur);
+      }
+      if (row.email) {
+        const curE = attByEmail.get(row.email) || { total_days: 0, completed_today: false, last_check_in: null, streak_days: 0, ad_watched_today: false };
+        curE.total_days += Number(row.total_days || 0);
+        curE.completed_today = curE.completed_today || Boolean(row.completed_today);
+        curE.ad_watched_today = curE.ad_watched_today || Boolean(row.ad_watched_today);
+        if (!curE.last_check_in || (row.last_check_in && new Date(row.last_check_in) > new Date(curE.last_check_in))) {
+          curE.last_check_in = row.last_check_in;
+          curE.streak_days = Number(row.streak_days || curE.streak_days || 0);
+        }
+        attByEmail.set(row.email, curE);
+      }
+    }
+
+    const adWatchedSet = new Set(todayAdsRes.rows.map(r => r.user_id));
+
+    const userAttendanceList = usersRes.rows.map(user => {
+      const byId = attByUserId.get(user.id);
+      const byEm = user.email ? attByEmail.get(user.email.toLowerCase()) : null;
+      const stats = byId || byEm || { total_days: 0, completed_today: false, last_check_in: null, streak_days: 0, ad_watched_today: false };
+      const completedToday = stats.completed_today;
+      const adWatchedToday = adWatchedSet.has(user.id);
+
+      return {
+        user_id: user.id,
+        name: user.name,
+        email: user.email,
+        mobile: user.mobile || '',
+        avatar: user.avatar,
+        completed_today: completedToday,
+        ad_reward_completed: adWatchedToday || stats.ad_watched_today,
+        streak_days: stats.streak_days || (completedToday ? 1 : 0),
+        total_attendance_days: stats.total_days || (completedToday ? 1 : 0),
+        last_check_in: stats.last_check_in,
+        reward_points_awarded: (stats.total_days || 0) * rewardRate
+      };
+    });
+
+    return res.json({
+      success: true,
+      today_date: todayStr,
+      total_users: usersRes.rows.length,
+      completed_today_count: userAttendanceList.filter(u => u.completed_today).length,
+      users: userAttendanceList,
+      history_logs: recentAttRes.rows
+    });
+  } catch (pgErr) {
+    console.error('PG admin/attendance fallback:', pgErr.message);
   }
 
-  const todayStr = getISTDateString();
   const nonAdminUsers = (db.users || []).filter(u => u.role !== 'admin');
   const attendanceList = db.attendance || [];
   const adCompletions = db.ad_completions || [];
-  const rewardRate = db.platform_settings?.attendance_reward_points || 10;
 
   const userAttendanceList = nonAdminUsers.map(user => {
     const userRecords = attendanceList.filter(a => a.user_id === user.id || (user.email && a.user_email?.toLowerCase() === user.email.toLowerCase()));
@@ -3034,31 +3155,65 @@ app.post('/api/v1/admin/wallets/adjust', authenticateAdmin, async (req, res) => 
   });
 });
 
-app.get('/api/v1/admin/withdrawals', authenticateAdmin, (req, res) => {
+app.get('/api/v1/admin/withdrawals', authenticateAdmin, async (req, res) => {
   const db = readDb();
+  let withdrawals = [];
+  try {
+    const { rows } = await pg.query('SELECT * FROM withdrawals ORDER BY created_at DESC');
+    withdrawals = rows;
+  } catch (e) {
+    withdrawals = (db.withdrawals || []).slice().sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+  }
   res.json({
     success: true,
-    withdrawals: db.withdrawals.sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+    withdrawals
   });
 });
 
 // Dedicated Gift Cards Management Admin Routes
-app.get('/api/v1/admin/gift-cards', authenticateAdmin, (req, res) => {
+app.get('/api/v1/admin/gift-cards', authenticateAdmin, async (req, res) => {
   const db = readDb();
   const { status, q } = req.query;
 
-  let list = db.withdrawals.map(w => {
-    const user = db.users.find(u => u.id === w.user_id);
-    const voucher = db.vouchers.find(v => v.id === w.voucher_id);
-    return {
-      ...w,
-      user_name: user?.name || w.user_name || 'Customer',
-      user_email: user?.email || w.user_email || w.user_details?.email || 'N/A',
-      user_mobile: user?.mobile || w.user_mobile || 'N/A',
-      user_avatar: user?.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80',
-      voucher_logo: voucher?.logo || '🎁'
-    };
-  }).sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+  let allWithdrawals = db.withdrawals || [];
+  try {
+    const { rows } = await pg.query(`
+      SELECT
+        w.*,
+        COALESCE(u.name, w.user_name, 'Customer') AS joined_user_name,
+        COALESCE(u.email, w.user_details->>'email', 'N/A') AS joined_user_email,
+        COALESCE(u.mobile, w.user_details->>'mobile', 'N/A') AS joined_user_mobile,
+        u.avatar AS joined_user_avatar,
+        v.logo AS joined_voucher_logo
+      FROM withdrawals w
+      LEFT JOIN users u ON u.id = w.user_id
+      LEFT JOIN vouchers v ON v.id = w.voucher_id
+      ORDER BY w.created_at DESC
+    `);
+    allWithdrawals = rows.map(r => ({
+      ...r,
+      user_name: r.joined_user_name || r.user_name || 'Customer',
+      user_email: r.joined_user_email || r.user_details?.email || 'N/A',
+      user_mobile: r.joined_user_mobile || 'N/A',
+      user_avatar: r.joined_user_avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80',
+      voucher_logo: r.joined_voucher_logo || '🎁'
+    }));
+  } catch (e) {
+    allWithdrawals = (db.withdrawals || []).map(w => {
+      const user = db.users.find(u => u.id === w.user_id);
+      const voucher = db.vouchers.find(v => v.id === w.voucher_id);
+      return {
+        ...w,
+        user_name: user?.name || w.user_name || 'Customer',
+        user_email: user?.email || w.user_email || w.user_details?.email || 'N/A',
+        user_mobile: user?.mobile || w.user_mobile || 'N/A',
+        user_avatar: user?.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80',
+        voucher_logo: voucher?.logo || '🎁'
+      };
+    }).sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+  }
+
+  let list = allWithdrawals;
 
   if (status && status !== 'all' && status !== 'ALL') {
     list = list.filter(w => w.status?.toLowerCase() === status.toLowerCase());
@@ -3074,16 +3229,16 @@ app.get('/api/v1/admin/gift-cards', authenticateAdmin, (req, res) => {
     );
   }
 
-  const pendingCount = db.withdrawals.filter(w => w.status === 'Pending').length;
-  const fulfilledCount = db.withdrawals.filter(w => w.status === 'Fulfilled').length;
-  const totalRupeesFulfilled = db.withdrawals.filter(w => w.status === 'Fulfilled').reduce((s, w) => s + (w.rupee_value || 0), 0);
-  const totalPointsRedeemed = db.withdrawals.filter(w => w.status === 'Fulfilled').reduce((s, w) => s + (w.points || 0), 0);
+  const pendingCount = allWithdrawals.filter(w => w.status === 'Pending').length;
+  const fulfilledCount = allWithdrawals.filter(w => w.status === 'Fulfilled').length;
+  const totalRupeesFulfilled = allWithdrawals.filter(w => w.status === 'Fulfilled').reduce((s, w) => s + (Number(w.rupee_value) || 0), 0);
+  const totalPointsRedeemed = allWithdrawals.filter(w => w.status === 'Fulfilled').reduce((s, w) => s + (Number(w.points) || 0), 0);
 
   res.json({
     success: true,
     gift_cards: list,
     stats: {
-      total_requests: db.withdrawals.length,
+      total_requests: allWithdrawals.length,
       pending_count: pendingCount,
       fulfilled_count: fulfilledCount,
       total_rupees_fulfilled: totalRupeesFulfilled,
@@ -3101,7 +3256,17 @@ app.put('/api/v1/admin/gift-cards/:id/fulfill', authenticateAdmin, async (req, r
   }
 
   const db = readDb();
-  const withdrawal = db.withdrawals.find(w => w.id === id || w.reference_id === id);
+  let withdrawal = (db.withdrawals || []).find(w => w.id === id || w.reference_id === id);
+  if (!withdrawal) {
+    try {
+      const { rows } = await pg.query('SELECT * FROM withdrawals WHERE id = $1 OR reference_id = $1 LIMIT 1', [id]);
+      if (rows[0]) {
+        withdrawal = rows[0];
+        if (!db.withdrawals) db.withdrawals = [];
+        db.withdrawals.unshift(withdrawal);
+      }
+    } catch (e) {}
+  }
   if (!withdrawal) {
     return res.status(404).json({ success: false, message: 'Withdrawal request not found' });
   }
@@ -3175,20 +3340,14 @@ app.put('/api/v1/admin/gift-cards/:id/fulfill', authenticateAdmin, async (req, r
   // Update in PostgreSQL immediately
   await pgUpsertWithdrawal(withdrawal);
 
-  let pgClient = null;
-  try { pgClient = require('./postgres'); } catch (e) {}
-  if (pgClient && pgClient.query && tx) {
-    try {
-      await pgClient.query(
-        "UPDATE wallet_transactions SET status = 'Completed' WHERE reference_id = $1",
-        [withdrawal.reference_id]
-      ).catch(() => {});
-    } catch (pgErr) {
-      console.warn('PostgreSQL fulfillment tx update note:', pgErr.message);
-    }
+  try {
+    await pg.query(
+      "UPDATE wallet_transactions SET status = 'Completed' WHERE reference_id = $1",
+      [withdrawal.reference_id]
+    ).catch(() => {});
+  } catch (pgErr) {
+    console.warn('PostgreSQL fulfillment tx update note:', pgErr.message);
   }
-
-  await writeDbImmediate(db);
 
   logAdminAction(
     req.user,
@@ -3200,7 +3359,7 @@ app.put('/api/v1/admin/gift-cards/:id/fulfill', authenticateAdmin, async (req, r
   recordActivity({
     user_id: withdrawal.user_id,
     user_name: withdrawal.user_name || 'User',
-    user_email: withdrawal.user_email || '',
+    user_email: withdrawal.user_email || withdrawal.user_details?.email || '',
     type: 'voucher',
     title: 'Gift Card Fulfilled & Delivered',
     points: 0,
@@ -3208,34 +3367,32 @@ app.put('/api/v1/admin/gift-cards/:id/fulfill', authenticateAdmin, async (req, r
     details: `Your ${withdrawal.voucher_name} (₹${withdrawal.rupee_value}) code is ready in your Activity tab!`
   });
 
-  // 1. Create in-app notification for the user's bell notification section
-  await createNotification(
-    withdrawal.user_id,
-    'Gift Card Fulfilled! 🎉',
-    `Your ₹${withdrawal.rupee_value} ${withdrawal.voucher_name} code is ready in your Activity tab!`,
-    'voucher'
-  );
-
-  // 2. Send external push notification (received even when mobile app is closed)
-  try {
-    const userPushToken = await getUserPushToken(
-      withdrawal.user_id,
-      withdrawal.user_email || withdrawal.user_details?.email
-    );
-    if (userPushToken) {
-      console.log(`[Fulfill] Dispatching push notification to token: ${userPushToken.substring(0, 28)}...`);
-      await sendExpoPushNotification(
-        userPushToken,
+  // Non-blocking notification + external push dispatch so Admin Panel responds immediately
+  (async () => {
+    try {
+      await createNotification(
+        withdrawal.user_id,
         'Gift Card Fulfilled! 🎉',
-        `Your ₹${withdrawal.rupee_value} ${withdrawal.voucher_name} voucher is ready! Tap to view voucher code.`,
-        { screen: 'Activity', type: 'voucher', withdrawal_id: withdrawal.id }
+        `Your ₹${withdrawal.rupee_value} ${withdrawal.voucher_name} code is ready in your Activity tab!`,
+        'voucher'
       );
-    } else {
-      console.log(`[Fulfill] No push token registered for user: ${withdrawal.user_id} (${withdrawal.user_email || withdrawal.user_details?.email})`);
+      const userPushToken = await getUserPushToken(
+        withdrawal.user_id,
+        withdrawal.user_email || withdrawal.user_details?.email
+      );
+      if (userPushToken) {
+        console.log(`[Fulfill] Dispatching push notification to token: ${userPushToken.substring(0, 28)}...`);
+        await sendExpoPushNotification(
+          userPushToken,
+          'Gift Card Fulfilled! 🎉',
+          `Your ₹${withdrawal.rupee_value} ${withdrawal.voucher_name} voucher is ready! Tap to view voucher code.`,
+          { screen: 'Activity', type: 'voucher', withdrawal_id: withdrawal.id }
+        );
+      }
+    } catch (pushErr) {
+      console.warn('Fulfillment async notification note:', pushErr.message);
     }
-  } catch (pushErr) {
-    console.warn('Fulfillment push note:', pushErr.message);
-  }
+  })();
 
   res.json({
     success: true,
@@ -3249,7 +3406,16 @@ app.put('/api/v1/admin/gift-cards/:id/reject', authenticateAdmin, async (req, re
   const { reason, admin_notes } = req.body;
 
   const db = readDb();
-  const withdrawal = db.withdrawals.find(w => w.id === id || w.reference_id === id);
+  let withdrawal = db.withdrawals.find(w => w.id === id || w.reference_id === id);
+  if (!withdrawal) {
+    try {
+      const pgRes = await pg.query('SELECT * FROM withdrawals WHERE id = $1 OR reference_id = $1 LIMIT 1', [id]);
+      if (pgRes.rows && pgRes.rows.length > 0) {
+        withdrawal = pgRes.rows[0];
+        db.withdrawals.unshift(withdrawal);
+      }
+    } catch (e) {}
+  }
   if (!withdrawal) {
     return res.status(404).json({ success: false, message: 'Withdrawal request not found' });
   }
@@ -3265,6 +3431,15 @@ app.put('/api/v1/admin/gift-cards/:id/reject', authenticateAdmin, async (req, re
   let refundTx = null;
   if (prevStatus !== 'Rejected') {
     let wallet = db.wallets.find(w => w.user_id === withdrawal.user_id);
+    if (!wallet) {
+      try {
+        const wRes = await pg.query('SELECT * FROM wallets WHERE user_id = $1 LIMIT 1', [withdrawal.user_id]);
+        if (wRes.rows && wRes.rows.length > 0) {
+          wallet = wRes.rows[0];
+          db.wallets.push(wallet);
+        }
+      } catch (e) {}
+    }
     if (wallet) {
       const balanceBefore = wallet.available_points;
       wallet.available_points += withdrawal.points;
@@ -3292,7 +3467,6 @@ app.put('/api/v1/admin/gift-cards/:id/reject', authenticateAdmin, async (req, re
   await pgUpsertWithdrawal(withdrawal);
   if (refundWallet) await pgUpsertWallet(refundWallet);
   if (refundTx) await pgInsertTransaction(refundTx);
-  await writeDbImmediate(db);
 
   logAdminAction(
     req.user,
@@ -3304,7 +3478,7 @@ app.put('/api/v1/admin/gift-cards/:id/reject', authenticateAdmin, async (req, re
   recordActivity({
     user_id: withdrawal.user_id,
     user_name: withdrawal.user_name || 'User',
-    user_email: withdrawal.user_email || '',
+    user_email: withdrawal.user_email || withdrawal.user_details?.email || '',
     type: 'voucher',
     title: 'Withdrawal Request Rejected',
     points: withdrawal.points,
@@ -3312,28 +3486,28 @@ app.put('/api/v1/admin/gift-cards/:id/reject', authenticateAdmin, async (req, re
     details: `${withdrawal.voucher_name} (₹${withdrawal.rupee_value}) rejected. +${withdrawal.points} pts refunded to your wallet.`
   });
 
-  // 1. Create in-app notification for the user's bell notification section
-  await createNotification(
-    withdrawal.user_id,
-    'Withdrawal Request Update',
-    `Your withdrawal request for ${withdrawal.voucher_name} (₹${withdrawal.rupee_value}) was not approved. +${withdrawal.points} pts have been refunded to your wallet.`,
-    'withdrawal'
-  );
-
-  // 2. Send external push notification
-  try {
-    const userPushToken = await getUserPushToken(withdrawal.user_id, withdrawal.user_email || withdrawal.user_details?.email);
-    if (userPushToken) {
-      await sendExpoPushNotification(
-        userPushToken,
+  // Non-blocking notification + external push dispatch
+  (async () => {
+    try {
+      await createNotification(
+        withdrawal.user_id,
         'Withdrawal Request Update',
-        `Your ${withdrawal.voucher_name} withdrawal was not approved. Points refunded to your wallet.`,
-        { screen: 'Activity', type: 'withdrawal' }
+        `Your withdrawal request for ${withdrawal.voucher_name} (₹${withdrawal.rupee_value}) was not approved. +${withdrawal.points} pts have been refunded to your wallet.`,
+        'withdrawal'
       );
+      const userPushToken = await getUserPushToken(withdrawal.user_id, withdrawal.user_email || withdrawal.user_details?.email);
+      if (userPushToken) {
+        await sendExpoPushNotification(
+          userPushToken,
+          'Withdrawal Request Update',
+          `Your ${withdrawal.voucher_name} withdrawal was not approved. Points refunded to your wallet.`,
+          { screen: 'Activity', type: 'withdrawal' }
+        );
+      }
+    } catch (pushErr) {
+      console.warn('Rejection async notification note:', pushErr.message);
     }
-  } catch (pushErr) {
-    console.warn('Rejection push note:', pushErr.message);
-  }
+  })();
 
   res.json({
     success: true,
@@ -3351,7 +3525,16 @@ app.put('/api/v1/admin/withdrawals/:id/status', authenticateAdmin, async (req, r
   }
 
   const db = readDb();
-  const withdrawal = db.withdrawals.find(w => w.id === id || w.reference_id === id);
+  let withdrawal = db.withdrawals.find(w => w.id === id || w.reference_id === id);
+  if (!withdrawal) {
+    try {
+      const pgRes = await pg.query('SELECT * FROM withdrawals WHERE id = $1 OR reference_id = $1 LIMIT 1', [id]);
+      if (pgRes.rows && pgRes.rows.length > 0) {
+        withdrawal = pgRes.rows[0];
+        db.withdrawals.unshift(withdrawal);
+      }
+    } catch (e) {}
+  }
   if (!withdrawal) return res.status(404).json({ success: false, message: 'Withdrawal request not found' });
 
   const prevStatus = withdrawal.status;
@@ -3368,6 +3551,15 @@ app.put('/api/v1/admin/withdrawals/:id/status', authenticateAdmin, async (req, r
   let refundTx = null;
   if (status === 'Rejected' && prevStatus !== 'Rejected') {
     let wallet = db.wallets.find(w => w.user_id === withdrawal.user_id);
+    if (!wallet) {
+      try {
+        const wRes = await pg.query('SELECT * FROM wallets WHERE user_id = $1 LIMIT 1', [withdrawal.user_id]);
+        if (wRes.rows && wRes.rows.length > 0) {
+          wallet = wRes.rows[0];
+          db.wallets.push(wallet);
+        }
+      } catch (e) {}
+    }
     if (wallet) {
       const balanceBefore = wallet.available_points;
       wallet.available_points += withdrawal.points;
@@ -3395,7 +3587,6 @@ app.put('/api/v1/admin/withdrawals/:id/status', authenticateAdmin, async (req, r
   await pgUpsertWithdrawal(withdrawal);
   if (refundWallet) await pgUpsertWallet(refundWallet);
   if (refundTx) await pgInsertTransaction(refundTx);
-  await writeDbImmediate(db);
 
   logAdminAction(
     req.user,
@@ -3414,43 +3605,31 @@ app.put('/api/v1/admin/withdrawals/:id/status', authenticateAdmin, async (req, r
     details: `${withdrawal.voucher_name} (₹${withdrawal.rupee_value}) marked as ${status}`
   });
 
-  // Notify user on Fulfilled or Rejected
-  if (status === 'Fulfilled') {
-    await createNotification(
-      withdrawal.user_id,
-      'Gift Card Fulfilled! 🎉',
-      `Your ₹${withdrawal.rupee_value} ${withdrawal.voucher_name} code is ready in your Activity tab!`,
-      'voucher'
-    );
-    try {
-      const userPushToken = await getUserPushToken(withdrawal.user_id, withdrawal.user_email || withdrawal.user_details?.email);
-      if (userPushToken) {
-        await sendExpoPushNotification(
-          userPushToken,
-          'Gift Card Fulfilled! 🎉',
-          `Your ₹${withdrawal.rupee_value} ${withdrawal.voucher_name} voucher is ready! Tap to view voucher code.`,
-          { screen: 'Activity', type: 'voucher', withdrawal_id: withdrawal.id }
-        );
-      }
-    } catch (e) {}
-  } else if (status === 'Rejected') {
-    await createNotification(
-      withdrawal.user_id,
-      'Withdrawal Request Refunded',
-      `Your ₹${withdrawal.rupee_value} ${withdrawal.voucher_name} request was rejected. Points refunded to wallet.`,
-      'withdrawal'
-    );
-    try {
-      const userPushToken = await getUserPushToken(withdrawal.user_id, withdrawal.user_email || withdrawal.user_details?.email);
-      if (userPushToken) {
-        await sendExpoPushNotification(
-          userPushToken,
-          'Withdrawal Request Refunded',
-          `Your ${withdrawal.voucher_name} withdrawal was not approved. Points refunded to your wallet.`,
-          { screen: 'Activity', type: 'withdrawal' }
-        );
-      }
-    } catch (e) {}
+  // Notify user on Fulfilled or Rejected without blocking response
+  if (status === 'Fulfilled' || status === 'Rejected') {
+    (async () => {
+      try {
+        const isFulfilled = status === 'Fulfilled';
+        const title = isFulfilled ? 'Gift Card Fulfilled! 🎉' : 'Withdrawal Request Refunded';
+        const inAppMsg = isFulfilled
+          ? `Your ₹${withdrawal.rupee_value} ${withdrawal.voucher_name} code is ready in your Activity tab!`
+          : `Your ₹${withdrawal.rupee_value} ${withdrawal.voucher_name} request was rejected. Points refunded to wallet.`;
+        const pushMsg = isFulfilled
+          ? `Your ₹${withdrawal.rupee_value} ${withdrawal.voucher_name} voucher is ready! Tap to view voucher code.`
+          : `Your ${withdrawal.voucher_name} withdrawal was not approved. Points refunded to your wallet.`;
+        const notifType = isFulfilled ? 'voucher' : 'withdrawal';
+
+        await createNotification(withdrawal.user_id, title, inAppMsg, notifType);
+        const userPushToken = await getUserPushToken(withdrawal.user_id, withdrawal.user_email || withdrawal.user_details?.email);
+        if (userPushToken) {
+          await sendExpoPushNotification(userPushToken, title, pushMsg, {
+            screen: 'Activity',
+            type: notifType,
+            ...(isFulfilled ? { withdrawal_id: withdrawal.id } : {})
+          });
+        }
+      } catch (e) {}
+    })();
   }
 
   res.json({
@@ -3674,9 +3853,10 @@ app.delete('/api/v1/admin/vouchers/:id', authenticateAdmin, async (req, res) => 
 // 7. SPIN WHEEL ENGINE & DAILY BUDGET MANAGEMENT API
 // ----------------------------------------------------
 
-app.get('/api/v1/admin/spin-wheel', authenticateAdmin, (req, res) => {
+app.get('/api/v1/admin/spin-wheel', authenticateAdmin, async (req, res) => {
   const db = readDb();
   const todayStr = getISTDateString();
+  const istDayStart = `${todayStr}T00:00:00+05:30`;
 
   // Auto-reset daily counters if date has rolled over
   let changed = false;
@@ -3711,6 +3891,17 @@ app.get('/api/v1/admin/spin-wheel', authenticateAdmin, (req, res) => {
     };
   });
 
+  let todaySpinsTotal = 0;
+  try {
+    const { rows } = await pg.query(
+      'SELECT COUNT(*)::int AS cnt FROM spin_history WHERE created_at >= $1::timestamptz',
+      [istDayStart]
+    );
+    todaySpinsTotal = rows[0]?.cnt || 0;
+  } catch (e) {
+    todaySpinsTotal = (db.spin_history || []).filter(s => dateMatches(s.created_at, todayStr)).length;
+  }
+
   res.json({
     success: true,
     slices: slicesWithStats,
@@ -3725,7 +3916,7 @@ app.get('/api/v1/admin/spin-wheel', authenticateAdmin, (req, res) => {
     min_withdrawal_rupees: db.platform_settings?.min_withdrawal_rupees !== undefined ? db.platform_settings.min_withdrawal_rupees : 100,
     min_withdrawal_points: db.platform_settings?.min_withdrawal_points !== undefined ? db.platform_settings.min_withdrawal_points : (db.platform_settings?.min_withdrawal_rupees || 100) * (db.platform_settings?.points_to_rupee_ratio || 10),
     platform_settings: db.platform_settings,
-    today_spins_total: db.spin_history.filter(s => dateMatches(s.created_at, todayStr)).length
+    today_spins_total: todaySpinsTotal
   });
 });
 
@@ -4034,19 +4225,29 @@ app.put('/api/v1/admin/settings', authenticateAdmin, async (req, res) => {
 });
 
 // User Spin Config Endpoint
-app.get('/api/v1/spin/config', authenticateToken, (req, res) => {
+app.get('/api/v1/spin/config', authenticateToken, async (req, res) => {
   const db = readDb();
   const todayStr = getISTDateString();
-  const userSpinsToday = (db.spin_history || []).filter(s => s.user_id === req.user.id && dateMatches(s.created_at, todayStr));
+  const istDayStart = `${todayStr}T00:00:00+05:30`;
+  let spinsCompletedToday = 0;
+  try {
+    const { rows } = await pg.query(
+      'SELECT COUNT(*)::int AS cnt FROM spin_history WHERE user_id = $1 AND created_at >= $2::timestamptz',
+      [req.user.id, istDayStart]
+    );
+    spinsCompletedToday = rows[0]?.cnt || 0;
+  } catch (e) {
+    spinsCompletedToday = (db.spin_history || []).filter(s => s.user_id === req.user.id && dateMatches(s.created_at, todayStr)).length;
+  }
   const dailyLimit = db.platform_settings?.daily_spin_limit || 10;
   const costPerSpin = db.platform_settings?.cost_per_spin !== undefined ? db.platform_settings.cost_per_spin : 10;
-  const spinsAvailable = Math.max(0, dailyLimit - userSpinsToday.length);
+  const spinsAvailable = Math.max(0, dailyLimit - spinsCompletedToday);
 
   res.json({
     success: true,
     slices: (db.spin_configurations || []).filter(s => s.is_active),
     spins_available_today: spinsAvailable,
-    spins_completed_today: userSpinsToday.length,
+    spins_completed_today: spinsCompletedToday,
     daily_limit: dailyLimit,
     cost_per_spin: costPerSpin
   });
@@ -4056,11 +4257,21 @@ app.get('/api/v1/spin/config', authenticateToken, (req, res) => {
 app.post('/api/v1/spin/play', authenticateToken, async (req, res) => {
   const db = readDb();
   const todayStr = getISTDateString();
-  const userSpinsToday = (db.spin_history || []).filter(s => s.user_id === req.user.id && dateMatches(s.created_at, todayStr));
+  const istDayStart = `${todayStr}T00:00:00+05:30`;
+  let spinsCompletedToday = 0;
+  try {
+    const { rows } = await pg.query(
+      'SELECT COUNT(*)::int AS cnt FROM spin_history WHERE user_id = $1 AND created_at >= $2::timestamptz',
+      [req.user.id, istDayStart]
+    );
+    spinsCompletedToday = rows[0]?.cnt || 0;
+  } catch (e) {
+    spinsCompletedToday = (db.spin_history || []).filter(s => s.user_id === req.user.id && dateMatches(s.created_at, todayStr)).length;
+  }
   const dailyLimit = db.platform_settings?.daily_spin_limit || 10;
   const costPerSpin = db.platform_settings?.cost_per_spin !== undefined ? db.platform_settings.cost_per_spin : 10;
 
-  if (userSpinsToday.length >= dailyLimit) {
+  if (spinsCompletedToday >= dailyLimit) {
     return res.status(400).json({ success: false, message: `You have completed all ${dailyLimit} spins for today! Please check back tomorrow.` });
   }
 
@@ -4137,7 +4348,7 @@ app.post('/api/v1/spin/play', authenticateToken, async (req, res) => {
   winningSlice.today_awarded_count = (winningSlice.today_awarded_count || 0) + 1;
 
   // Record Spin History
-  db.spin_history.unshift({
+  const spinRec = {
     id: `spin_${Date.now()}`,
     user_id: req.user.id,
     user_name: req.user.name || 'User',
@@ -4147,7 +4358,10 @@ app.post('/api/v1/spin/play', authenticateToken, async (req, res) => {
     cost_points: costPerSpin,
     status: 'Completed',
     created_at: getISTTimestamp()
-  });
+  };
+  if (!db.spin_history) db.spin_history = [];
+  db.spin_history.unshift(spinRec);
+  if (db.spin_history.length > 500) db.spin_history.length = 500;
 
   // Credit Wallet if reward > 0
   let spinWinTx = null;
@@ -4178,7 +4392,8 @@ app.post('/api/v1/spin/play', authenticateToken, async (req, res) => {
     if (spinFeeTx) await pgInsertTransaction(spinFeeTx);
     if (spinWinTx) await pgInsertTransaction(spinWinTx);
   }
-  await writeDb(db);
+  await pgInsertSpinHistory(spinRec);
+  await pgSyncSpinConfigurations(db.spin_configurations);
 
   recordActivity({
     user_id: req.user.id,
@@ -4194,7 +4409,7 @@ app.post('/api/v1/spin/play', authenticateToken, async (req, res) => {
     createNotification(req.user.id, '🎡 Lucky Spin Win!', `You won ${winningSlice.label} (+${rewardPoints} Points) on the Spin Wheel!`, 'spin').catch(() => {});
   }
 
-  const spinsAvailableToday = Math.max(0, dailyLimit - (userSpinsToday.length + 1));
+  const spinsAvailableToday = Math.max(0, dailyLimit - (spinsCompletedToday + 1));
 
   res.json({
     success: true,
@@ -4204,7 +4419,7 @@ app.post('/api/v1/spin/play', authenticateToken, async (req, res) => {
     reward_points: rewardPoints,
     cost_points: costPerSpin,
     spins_available_today: spinsAvailableToday,
-    spins_completed_today: userSpinsToday.length + 1,
+    spins_completed_today: spinsCompletedToday + 1,
     daily_limit: dailyLimit,
     wallet
   });
@@ -4214,11 +4429,60 @@ app.post('/api/v1/spin/play', authenticateToken, async (req, res) => {
 // 8. ADMIN ACTIVITIES & RESOLUTION API
 // ----------------------------------------------------
 
-app.get('/api/v1/admin/activities', authenticateAdmin, (req, res) => {
+app.get('/api/v1/admin/activities', authenticateAdmin, async (req, res) => {
   const { type, search, status, page = 1, limit = 50 } = req.query;
+  const pageNum = Math.max(1, parseInt(page, 10) || 1);
+  const limitNum = Math.max(1, Math.min(200, parseInt(limit, 10) || 50));
+  const offset = (pageNum - 1) * limitNum;
+
+  try {
+    const conditions = [];
+    const params = [];
+    let p = 1;
+
+    if (type && type !== 'all') {
+      if (type === 'referral_only' || type === 'referrals') {
+        conditions.push(`type = 'referral' AND (LOWER(COALESCE(title, '')) LIKE '%referral%' OR LOWER(COALESCE(details, '')) LIKE '%referral%' OR LOWER(COALESCE(details, '')) LIKE '%completed registration with your referral code%')`);
+      } else if (type === 'signup_only' || type === 'signups') {
+        conditions.push(`type IN ('referral', 'signup') AND (LOWER(COALESCE(title, '')) LIKE '%sign-up%' OR LOWER(COALESCE(title, '')) LIKE '%registered%' OR LOWER(COALESCE(title, '')) LIKE '%welcome%' OR LOWER(COALESCE(details, '')) LIKE '%welcome points%' OR LOWER(COALESCE(details, '')) LIKE '%account created%')`);
+      } else {
+        conditions.push(`type = $${p++}`);
+        params.push(type);
+      }
+    }
+    if (status && status !== 'all') {
+      conditions.push(`status = $${p++}`);
+      params.push(status);
+    }
+    if (search) {
+      conditions.push(`(LOWER(COALESCE(user_name, '')) LIKE $${p} OR LOWER(COALESCE(user_email, '')) LIKE $${p} OR LOWER(COALESCE(title, '')) LIKE $${p} OR LOWER(COALESCE(details, '')) LIKE $${p})`);
+      params.push(`%${search.toLowerCase()}%`);
+      p++;
+    }
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const [countRes, rowsRes] = await Promise.all([
+      pg.query(`SELECT COUNT(*)::int AS cnt FROM activities ${whereClause}`, params),
+      pg.query(
+        `SELECT id, user_id, user_name, user_email, type, title, points, status, details, created_at, resolution_note, resolved_at, resolved_by FROM activities ${whereClause} ORDER BY created_at DESC LIMIT $${p} OFFSET $${p + 1}`,
+        [...params, limitNum, offset]
+      )
+    ]);
+
+    const total = countRes.rows[0]?.cnt || 0;
+    return res.json({
+      success: true,
+      activities: rowsRes.rows,
+      total,
+      page: pageNum,
+      total_pages: Math.ceil(total / limitNum) || 1
+    });
+  } catch (pgErr) {
+    console.error('PG admin/activities fetch error:', pgErr.message);
+  }
+
   const db = readDb();
   let list = db.activities || [];
-
   if (type && type !== 'all') {
     if (type === 'referral_only' || type === 'referrals') {
       list = list.filter(a => a.type === 'referral' && (
@@ -4249,9 +4513,7 @@ app.get('/api/v1/admin/activities', authenticateAdmin, (req, res) => {
   }
 
   const total = list.length;
-  const pageNum = parseInt(page, 10);
-  const limitNum = parseInt(limit, 10);
-  const paginated = list.slice((pageNum - 1) * limitNum, pageNum * limitNum);
+  const paginated = list.slice(offset, offset + limitNum);
 
   res.json({
     success: true,
@@ -4266,23 +4528,28 @@ app.put('/api/v1/admin/activities/:id/resolve', authenticateAdmin, async (req, r
   const { id } = req.params;
   const { status, note } = req.body;
   const db = readDb();
-  const actIndex = (db.activities || []).findIndex(a => a.id === id);
-  if (actIndex === -1) return res.status(404).json({ success: false, message: 'Activity record not found' });
+  let activity = (db.activities || []).find(a => a.id === id);
+  if (!activity) {
+    try {
+      const { rows } = await pg.query('SELECT * FROM activities WHERE id = $1 LIMIT 1', [id]);
+      activity = rows[0] || null;
+    } catch (e) {}
+  }
+  if (!activity) return res.status(404).json({ success: false, message: 'Activity record not found' });
 
-  db.activities[actIndex].status = status || 'resolved';
-  if (note) db.activities[actIndex].resolution_note = note;
-  db.activities[actIndex].resolved_at = getISTTimestamp();
-  db.activities[actIndex].resolved_by = req.user.email;
+  activity.status = status || 'resolved';
+  if (note) activity.resolution_note = note;
+  activity.resolved_at = getISTTimestamp();
+  activity.resolved_by = req.user.email;
 
-  await pgUpdateActivity(db.activities[actIndex]);
-  await writeDbImmediate(db);
+  await pgUpdateActivity(activity);
 
   logAdminAction(req.user, 'RESOLVE_ACTIVITY', id, `Marked activity as ${status || 'resolved'}. Note: ${note || 'None'}`);
 
   res.json({
     success: true,
     message: 'Activity updated successfully',
-    activity: db.activities[actIndex]
+    activity
   });
 });
 
@@ -4290,11 +4557,16 @@ app.delete('/api/v1/admin/activities/:id', authenticateAdmin, async (req, res) =
   const { id } = req.params;
   const db = readDb();
   const actIndex = (db.activities || []).findIndex(a => a.id === id);
-  if (actIndex === -1) return res.status(404).json({ success: false, message: 'Activity record not found' });
+  let removed = actIndex !== -1 ? db.activities.splice(actIndex, 1)[0] : null;
+  if (!removed) {
+    try {
+      const { rows } = await pg.query('SELECT * FROM activities WHERE id = $1 LIMIT 1', [id]);
+      removed = rows[0] || null;
+    } catch (e) {}
+  }
+  if (!removed) return res.status(404).json({ success: false, message: 'Activity record not found' });
 
-  const removed = db.activities.splice(actIndex, 1)[0];
   await pgDeleteActivity(id);
-  await writeDbImmediate(db);
 
   logAdminAction(req.user, 'DELETE_ACTIVITY', id, `Deleted activity record: ${removed.title} for ${removed.user_name || removed.user_email}`);
 
@@ -4309,31 +4581,42 @@ app.delete('/api/v1/admin/activities/:id', authenticateAdmin, async (req, res) =
 // 9. ADMIN AUDIT LOGS API
 // ----------------------------------------------------
 
-app.get('/api/v1/admin/audit-logs', authenticateAdmin, (req, res) => {
+app.get('/api/v1/admin/audit-logs', authenticateAdmin, async (req, res) => {
   const db = readDb();
+  let auditLogs = [];
+  try {
+    const { rows } = await pg.query('SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT 200');
+    auditLogs = rows;
+  } catch (e) {
+    auditLogs = (db.audit_logs || []).slice().sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+  }
   res.json({
     success: true,
-    audit_logs: (db.audit_logs || []).sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
+    audit_logs: auditLogs
   });
 });
 
 app.delete('/api/v1/admin/audit-logs', authenticateAdmin, async (req, res) => {
   const db = readDb();
-  const clearedCount = (db.audit_logs || []).length;
+  let clearedCount = (db.audit_logs || []).length;
+  try {
+    const { rows } = await pg.query('SELECT COUNT(*)::int AS cnt FROM audit_logs');
+    clearedCount = rows[0]?.cnt ?? clearedCount;
+  } catch (e) {}
   db.audit_logs = [];
-  await writeDbImmediate(db);
+  await pgClearAuditLogs();
 
   // Add a single system log entry recording the clearance
   logAdminAction(
     req.user,
     'CLEAR_AUDIT_LOGS',
     'audit_logs',
-    `All ${clearedCount} audit log entries were permanently cleared from the system by administrator.`
+    `All ${clearedCount} audit log entries were permanently cleared from the system.`
   );
 
   res.json({
     success: true,
-    message: `Successfully cleared ${clearedCount} audit log entries from the system and Supabase.`,
+    message: `Successfully cleared ${clearedCount} audit log entries from PostgreSQL.`,
     cleared_count: clearedCount
   });
 });
@@ -4342,14 +4625,23 @@ app.delete('/api/v1/admin/audit-logs', authenticateAdmin, async (req, res) => {
 // 10. DAILY ATTENDANCE & ADS (USER ENDPOINTS)
 // ----------------------------------------------------
 
-app.get('/api/v1/attendance/today', authenticateToken, (req, res) => {
+app.get('/api/v1/attendance/today', authenticateToken, async (req, res) => {
   const db = readDb();
   const todayStr = getISTDateString();
-  const existing = db.attendance.find(a => a.user_id === req.user.id && a.check_in_date === todayStr);
+  let completed = false;
+  try {
+    const { rows } = await pg.query(
+      'SELECT id FROM attendance WHERE user_id = $1 AND check_in_date = $2 LIMIT 1',
+      [req.user.id, todayStr]
+    );
+    completed = rows.length > 0;
+  } catch (e) {
+    completed = !!(db.attendance || []).find(a => a.user_id === req.user.id && a.check_in_date === todayStr);
+  }
   
   res.json({
     success: true,
-    completed: !!existing,
+    completed,
     reward_points: db.platform_settings?.attendance_reward_points || 100,
     points_to_rupee_ratio: db.platform_settings?.points_to_rupee_ratio || 100
   });
@@ -4358,7 +4650,16 @@ app.get('/api/v1/attendance/today', authenticateToken, (req, res) => {
 app.post('/api/v1/attendance/check-in', authenticateToken, async (req, res) => {
   const db = readDb();
   const todayStr = getISTDateString();
-  const existing = db.attendance.find(a => a.user_id === req.user.id && a.check_in_date === todayStr);
+  let existing = null;
+  try {
+    const { rows } = await pg.query(
+      'SELECT id FROM attendance WHERE user_id = $1 AND check_in_date = $2 LIMIT 1',
+      [req.user.id, todayStr]
+    );
+    existing = rows[0] || null;
+  } catch (e) {
+    existing = (db.attendance || []).find(a => a.user_id === req.user.id && a.check_in_date === todayStr) || null;
+  }
 
   if (existing) {
     return res.status(400).json({ success: false, message: 'Daily attendance already marked for today' });
@@ -4377,7 +4678,9 @@ app.post('/api/v1/attendance/check-in', authenticateToken, async (req, res) => {
     ad_watched_reward: true,
     created_at: getISTTimestamp()
   };
+  if (!db.attendance) db.attendance = [];
   db.attendance.unshift(attRecord);
+  if (db.attendance.length > 500) db.attendance.length = 500;
 
   let wallet = findUserWallet(db, req.user);
 
@@ -4401,9 +4704,9 @@ app.post('/api/v1/attendance/check-in', authenticateToken, async (req, res) => {
   };
   db.wallet_transactions.unshift(tx);
 
+  await pgInsertAttendance(attRecord);
   await pgUpsertWallet(wallet);
   await pgInsertTransaction(tx);
-  await writeDb(db);
 
   recordActivity({
     user_id: req.user.id,
@@ -4430,12 +4733,20 @@ app.post('/api/v1/attendance/check-in', authenticateToken, async (req, res) => {
 // ----------------------------------------------------
 
 // Get user's completed social tasks
-app.get('/api/v1/social-connect/status', authenticateToken, (req, res) => {
+app.get('/api/v1/social-connect/status', authenticateToken, async (req, res) => {
   const db = readDb();
-  if (!db.social_connects) db.social_connects = [];
-  const completed = db.social_connects
-    .filter(s => s.user_id === req.user.id)
-    .map(s => s.platform);
+  let completed = [];
+  try {
+    const { rows } = await pg.query(
+      'SELECT platform FROM social_connects WHERE user_id = $1 ORDER BY created_at ASC',
+      [req.user.id]
+    );
+    completed = rows.map(r => r.platform);
+  } catch (e) {
+    completed = (db.social_connects || [])
+      .filter(s => s.user_id === req.user.id)
+      .map(s => s.platform);
+  }
 
   res.json({
     success: true,
@@ -4454,10 +4765,21 @@ app.post('/api/v1/social-connect/claim', authenticateToken, async (req, res) => 
   const db = readDb();
   if (!db.social_connects) db.social_connects = [];
 
-  // Check if user has already completed this social connect
-  const alreadyClaimed = db.social_connects.some(
-    s => s.user_id === req.user.id && (s.platform || '').toLowerCase() === normalizedPlatform
-  );
+  // Check if user has already completed this social connect (PostgreSQL source of truth)
+  let existingPlatforms = [];
+  try {
+    const { rows } = await pg.query(
+      'SELECT platform FROM social_connects WHERE user_id = $1 ORDER BY created_at ASC',
+      [req.user.id]
+    );
+    existingPlatforms = rows.map(r => (r.platform || '').toLowerCase());
+  } catch (e) {
+    existingPlatforms = db.social_connects
+      .filter(s => s.user_id === req.user.id)
+      .map(s => (s.platform || '').toLowerCase());
+  }
+
+  const alreadyClaimed = existingPlatforms.includes(normalizedPlatform);
 
   if (alreadyClaimed) {
     return res.status(400).json({
@@ -4510,8 +4832,8 @@ app.post('/api/v1/social-connect/claim', authenticateToken, async (req, res) => 
   };
   db.wallet_transactions.unshift(socialTx);
 
-  // Record completion permanently in db
-  db.social_connects.push({
+  // Record completion permanently in PostgreSQL
+  const scRecord = {
     id: `sc_${Date.now()}_${normalizedPlatform}`,
     user_id: req.user.id,
     user_name: req.user.name || 'User',
@@ -4519,11 +4841,12 @@ app.post('/api/v1/social-connect/claim', authenticateToken, async (req, res) => 
     platform: normalizedPlatform,
     reward_points: rewardPoints,
     created_at: getISTTimestamp()
-  });
+  };
+  db.social_connects.push(scRecord);
 
+  await pgInsertSocialConnect(scRecord);
   await pgUpsertWallet(wallet);
   await pgInsertTransaction(socialTx);
-  await writeDb(db);
 
   recordActivity({
     user_id: req.user.id,
@@ -4542,9 +4865,7 @@ app.post('/api/v1/social-connect/claim', authenticateToken, async (req, res) => 
     'social'
   ).catch(() => {});
 
-  const completedList = db.social_connects
-    .filter(s => s.user_id === req.user.id)
-    .map(s => s.platform);
+  const completedList = Array.from(new Set([...existingPlatforms, normalizedPlatform]));
 
   res.json({
     success: true,
@@ -4556,10 +4877,23 @@ app.post('/api/v1/social-connect/claim', authenticateToken, async (req, res) => 
   });
 });
 
-app.get('/api/v1/ads', authenticateToken, (req, res) => {
+app.get('/api/v1/ads', authenticateToken, async (req, res) => {
   const db = readDb();
   const todayStr = getISTDateString();
-  const userCompletions = db.ad_completions.filter(c => c.user_id === req.user.id && c.completion_date === todayStr);
+  let userCompletions = [];
+  try {
+    if (pg && pg.query) {
+      const adRes = await pg.query(
+        'SELECT ad_id FROM ad_completions WHERE user_id = $1 AND completion_date = $2',
+        [req.user.id, todayStr]
+      );
+      userCompletions = adRes.rows;
+    } else {
+      userCompletions = db.ad_completions.filter(c => c.user_id === req.user.id && c.completion_date === todayStr);
+    }
+  } catch (e) {
+    userCompletions = db.ad_completions.filter(c => c.user_id === req.user.id && c.completion_date === todayStr);
+  }
   const completedAdIds = userCompletions.map(c => c.ad_id);
   const adRewardPoints = db.platform_settings?.ad_reward_points || 10;
   const adsWithUpdatedPoints = (db.advertisements || []).map(ad => ({
@@ -4586,7 +4920,20 @@ app.post('/api/v1/ads/verify', authenticateToken, async (req, res) => {
   if (!ad) return res.status(404).json({ success: false, message: 'Advertisement not found' });
 
   const todayStr = getISTDateString();
-  const userCompletionsToday = db.ad_completions.filter(c => c.user_id === req.user.id && c.completion_date === todayStr);
+  let userCompletionsToday = [];
+  try {
+    if (pg && pg.query) {
+      const adRes = await pg.query(
+        'SELECT ad_id FROM ad_completions WHERE user_id = $1 AND completion_date = $2',
+        [req.user.id, todayStr]
+      );
+      userCompletionsToday = adRes.rows;
+    } else {
+      userCompletionsToday = db.ad_completions.filter(c => c.user_id === req.user.id && c.completion_date === todayStr);
+    }
+  } catch (e) {
+    userCompletionsToday = db.ad_completions.filter(c => c.user_id === req.user.id && c.completion_date === todayStr);
+  }
 
   const dailyLimit = db.platform_settings?.daily_ad_limit || 10;
   if (userCompletionsToday.length >= dailyLimit) {
@@ -4600,7 +4947,7 @@ app.post('/api/v1/ads/verify', authenticateToken, async (req, res) => {
 
   const rewardPoints = db.platform_settings?.ad_reward_points || ad.reward_points || 10;
 
-  db.ad_completions.unshift({
+  const adCompletionRec = {
     id: `adc_${Date.now()}`,
     user_id: req.user.id,
     ad_id,
@@ -4608,7 +4955,8 @@ app.post('/api/v1/ads/verify', authenticateToken, async (req, res) => {
     verification_status: 'verified',
     reward_points: rewardPoints,
     created_at: getISTTimestamp()
-  });
+  };
+  db.ad_completions.unshift(adCompletionRec);
 
   let wallet = findUserWallet(db, req.user);
   const balanceBefore = wallet.available_points;
@@ -4631,9 +4979,10 @@ app.post('/api/v1/ads/verify', authenticateToken, async (req, res) => {
   };
   db.wallet_transactions.unshift(adTx);
 
+  await pgInsertAdCompletion(adCompletionRec);
   await pgUpsertWallet(wallet);
   await pgInsertTransaction(adTx);
-  await writeDb(db);
+  if (db.ad_completions.length > 500) db.ad_completions.length = 500;
 
   recordActivity({
     user_id: req.user.id,
@@ -4661,10 +5010,23 @@ app.post('/api/v1/ads/verify', authenticateToken, async (req, res) => {
 // ----------------------------------------------------
 
 // User: Get dice game status, daily quota, settings & sponsor ads
-app.get('/api/v1/dice', authenticateToken, (req, res) => {
+app.get('/api/v1/dice', authenticateToken, async (req, res) => {
   const db = readDb();
   const todayStr = getISTDateString();
-  const userRollsToday = (db.dice_rolls || []).filter(r => r.user_id === req.user.id && dateMatches(r.created_at, todayStr));
+  let userRollsToday = [];
+  try {
+    if (pg && pg.query) {
+      const drRes = await pg.query(
+        `SELECT * FROM dice_rolls WHERE user_id = $1 AND created_at >= NOW() - INTERVAL '2 days' ORDER BY created_at DESC`,
+        [req.user.id]
+      );
+      userRollsToday = drRes.rows.filter(r => dateMatches(r.created_at, todayStr));
+    } else {
+      userRollsToday = (db.dice_rolls || []).filter(r => r.user_id === req.user.id && dateMatches(r.created_at, todayStr));
+    }
+  } catch (e) {
+    userRollsToday = (db.dice_rolls || []).filter(r => r.user_id === req.user.id && dateMatches(r.created_at, todayStr));
+  }
   const diceSettings = db.dice_settings || {
     daily_limit: 10,
     ad_duration_seconds: 6,
@@ -4696,7 +5058,20 @@ app.get('/api/v1/dice', authenticateToken, (req, res) => {
 app.post('/api/v1/dice/roll', authenticateToken, async (req, res) => {
   const db = readDb();
   const todayStr = getISTDateString();
-  const userRollsToday = (db.dice_rolls || []).filter(r => r.user_id === req.user.id && dateMatches(r.created_at, todayStr));
+  let userRollsToday = [];
+  try {
+    if (pg && pg.query) {
+      const drRes = await pg.query(
+        `SELECT created_at FROM dice_rolls WHERE user_id = $1 AND created_at >= NOW() - INTERVAL '2 days'`,
+        [req.user.id]
+      );
+      userRollsToday = drRes.rows.filter(r => dateMatches(r.created_at, todayStr));
+    } else {
+      userRollsToday = (db.dice_rolls || []).filter(r => r.user_id === req.user.id && dateMatches(r.created_at, todayStr));
+    }
+  } catch (e) {
+    userRollsToday = (db.dice_rolls || []).filter(r => r.user_id === req.user.id && dateMatches(r.created_at, todayStr));
+  }
 
   const diceSettings = db.dice_settings || {
     daily_limit: 10,
@@ -4800,11 +5175,12 @@ app.post('/api/v1/dice/roll', authenticateToken, async (req, res) => {
     });
   }
 
+  await pgInsertDiceRoll(rollRecord);
   if (rewardPoints > 0) {
     await pgUpsertWallet(wallet);
     if (diceTx) await pgInsertTransaction(diceTx);
   }
-  await writeDb(db);
+  if (db.dice_rolls.length > 500) db.dice_rolls.length = 500;
 
   if (rewardPoints > 0) {
     createNotification(req.user.id, '🎲 Lucky Dice Win!', `You rolled a ${winningFace.face} and won +${rewardPoints} Points!`, 'dice').catch(() => {});
@@ -4822,13 +5198,44 @@ app.post('/api/v1/dice/roll', authenticateToken, async (req, res) => {
 });
 
 // Admin: Get dice configuration & statistics
-app.get('/api/v1/admin/dice', authenticateAdmin, (req, res) => {
+app.get('/api/v1/admin/dice', authenticateAdmin, async (req, res) => {
   const db = readDb();
   const todayStr = getISTDateString();
-  const allRolls = db.dice_rolls || [];
-  const todayRolls = allRolls.filter(r => dateMatches(r.created_at, todayStr));
-  const todayPoints = todayRolls.reduce((sum, r) => sum + (r.reward_points || 0), 0);
-  const totalPoints = allRolls.reduce((sum, r) => sum + (r.reward_points || 0), 0);
+  const istDayStart = `${todayStr}T00:00:00+05:30`;
+  let todayRollsCount = 0;
+  let todayPointsAwarded = 0;
+  let totalRollsCount = 0;
+  let totalPointsAwarded = 0;
+  let recentRolls = [];
+
+  try {
+    const [aggRes, recentRes] = await Promise.all([
+      pg.query(
+        `SELECT
+           COUNT(*)::int AS total_cnt,
+           COALESCE(SUM(reward_points), 0)::bigint AS total_pts,
+           COUNT(*) FILTER (WHERE created_at >= $1::timestamptz)::int AS today_cnt,
+           COALESCE(SUM(reward_points) FILTER (WHERE created_at >= $1::timestamptz), 0)::bigint AS today_pts
+         FROM dice_rolls`,
+        [istDayStart]
+      ),
+      pg.query('SELECT * FROM dice_rolls ORDER BY created_at DESC LIMIT 50')
+    ]);
+    const row = aggRes.rows[0] || {};
+    todayRollsCount = Number(row.today_cnt || 0);
+    todayPointsAwarded = Number(row.today_pts || 0);
+    totalRollsCount = Number(row.total_cnt || 0);
+    totalPointsAwarded = Number(row.total_pts || 0);
+    recentRolls = recentRes.rows;
+  } catch (e) {
+    const allRolls = db.dice_rolls || [];
+    const todayRolls = allRolls.filter(r => dateMatches(r.created_at, todayStr));
+    todayRollsCount = todayRolls.length;
+    todayPointsAwarded = todayRolls.reduce((sum, r) => sum + (r.reward_points || 0), 0);
+    totalRollsCount = allRolls.length;
+    totalPointsAwarded = allRolls.reduce((sum, r) => sum + (r.reward_points || 0), 0);
+    recentRolls = allRolls.slice(0, 50);
+  }
 
   res.json({
     success: true,
@@ -4844,11 +5251,11 @@ app.get('/api/v1/admin/dice', authenticateAdmin, (req, res) => {
         { face: 6, points: 10, weight: 8, label: '+10 Points' }
       ]
     },
-    today_rolls_count: todayRolls.length,
-    today_points_awarded: todayPoints,
-    total_rolls_count: allRolls.length,
-    total_points_awarded: totalPoints,
-    recent_rolls: allRolls.slice(0, 50)
+    today_rolls_count: todayRollsCount,
+    today_points_awarded: todayPointsAwarded,
+    total_rolls_count: totalRollsCount,
+    total_points_awarded: totalPointsAwarded,
+    recent_rolls: recentRolls
   });
 });
 
@@ -4947,7 +5354,7 @@ app.post('/api/v1/admin/dice/simulate', authenticateAdmin, (req, res) => {
 // ----------------------------------------------------
 
 // User: Get Mystery Box status, cooldown & configuration (Publicly readable settings with optional auth)
-app.get('/api/v1/mystery-box', (req, res) => {
+app.get('/api/v1/mystery-box', async (req, res) => {
   const authHeader = req.headers['authorization'];
   const token = authHeader && authHeader.split(' ')[1];
   let currentUser = null;
@@ -4975,8 +5382,28 @@ app.get('/api/v1/mystery-box', (req, res) => {
     ]
   };
 
-  const userClaims = currentUser ? (db.mystery_box_claims || []).filter(c => c.user_id === currentUser.id) : [];
-  const lastClaim = userClaims.length > 0 ? userClaims[0] : null;
+  let lastClaim = null;
+  let totalClaimsUser = 0;
+  if (currentUser) {
+    try {
+      if (pg && pg.query) {
+        const [lastRes, cntRes] = await Promise.all([
+          pg.query('SELECT id, created_at FROM mystery_box_claims WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1', [currentUser.id]),
+          pg.query('SELECT COUNT(*)::int AS cnt FROM mystery_box_claims WHERE user_id = $1', [currentUser.id])
+        ]);
+        lastClaim = lastRes.rows[0] || null;
+        totalClaimsUser = cntRes.rows[0]?.cnt || 0;
+      } else {
+        const userClaims = (db.mystery_box_claims || []).filter(c => c.user_id === currentUser.id);
+        lastClaim = userClaims[0] || null;
+        totalClaimsUser = userClaims.length;
+      }
+    } catch (e) {
+      const userClaims = (db.mystery_box_claims || []).filter(c => c.user_id === currentUser.id);
+      lastClaim = userClaims[0] || null;
+      totalClaimsUser = userClaims.length;
+    }
+  }
 
   let eligible = true;
   let secondsRemaining = 0;
@@ -5000,7 +5427,7 @@ app.get('/api/v1/mystery-box', (req, res) => {
     seconds_remaining: secondsRemaining,
     next_available_at: nextAvailableAt,
     last_claimed_at: lastClaim ? lastClaim.created_at : null,
-    total_claims_user: userClaims.length,
+    total_claims_user: totalClaimsUser,
     settings: {
       tier1_probability: settings.tier1_probability,
       tier1_min_points: settings.tier1_min_points,
@@ -5032,8 +5459,22 @@ app.post('/api/v1/mystery-box/open', authenticateToken, async (req, res) => {
     return res.status(403).json({ success: false, message: 'Mystery Box event is currently paused.' });
   }
 
-  const userClaims = (db.mystery_box_claims || []).filter(c => c.user_id === req.user.id);
-  const lastClaim = userClaims.length > 0 ? userClaims[0] : null;
+  let lastClaim = null;
+  try {
+    if (pg && pg.query) {
+      const lastRes = await pg.query(
+        'SELECT id, created_at FROM mystery_box_claims WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1',
+        [req.user.id]
+      );
+      lastClaim = lastRes.rows[0] || null;
+    } else {
+      const userClaims = (db.mystery_box_claims || []).filter(c => c.user_id === req.user.id);
+      lastClaim = userClaims[0] || null;
+    }
+  } catch (e) {
+    const userClaims = (db.mystery_box_claims || []).filter(c => c.user_id === req.user.id);
+    lastClaim = userClaims[0] || null;
+  }
 
   if (lastClaim && lastClaim.created_at) {
     const lastTime = new Date(lastClaim.created_at).getTime();
@@ -5141,7 +5582,9 @@ app.post('/api/v1/mystery-box/open', authenticateToken, async (req, res) => {
 
   if (!db.mystery_box_claims) db.mystery_box_claims = [];
   db.mystery_box_claims.unshift(claimRecord);
+  if (db.mystery_box_claims.length > 500) db.mystery_box_claims.length = 500;
 
+  await pgInsertMysteryBoxClaim(claimRecord);
   if (rewardPoints > 0) {
     await pgUpsertWallet(wallet);
     if (mbTx) await pgInsertTransaction(mbTx);
@@ -5157,8 +5600,6 @@ app.post('/api/v1/mystery-box/open', authenticateToken, async (req, res) => {
     points: rewardPoints,
     details: `Opened Mystery Box (${tierLabel})`
   });
-
-  await writeDb(db);
 
   if (rewardPoints > 0) {
     createNotification(req.user.id, '🎁 Mystery Box Opened!', `You opened the Mystery Box and won +${rewardPoints} Points!`, 'mystery_box').catch(() => {});
@@ -5179,7 +5620,7 @@ app.post('/api/v1/mystery-box/open', authenticateToken, async (req, res) => {
 });
 
 // Admin: Get Mystery Box configuration & stats
-app.get('/api/v1/admin/mystery-box', authenticateAdmin, (req, res) => {
+app.get('/api/v1/admin/mystery-box', authenticateAdmin, async (req, res) => {
   const db = readDb();
   const settings = db.mystery_box_settings || {
     is_active: true,
@@ -5195,17 +5636,42 @@ app.get('/api/v1/admin/mystery-box', authenticateAdmin, (req, res) => {
     ]
   };
 
-  const allClaims = db.mystery_box_claims || [];
-  const todayPrefix = new Date().toISOString().split('T')[0];
-  const todayClaims = allClaims.filter(c => dateMatches(c.created_at, todayPrefix));
-
-  const stats = {
-    today_claims_count: todayClaims.length,
-    today_points_awarded: todayClaims.reduce((acc, c) => acc + (c.points_awarded || 0), 0),
-    total_claims_count: allClaims.length,
-    total_points_awarded: allClaims.reduce((acc, c) => acc + (c.points_awarded || 0), 0),
-    recent_claims: allClaims.slice(0, 50)
-  };
+  const todayStr = getISTDateString();
+  const istDayStart = `${todayStr}T00:00:00+05:30`;
+  let stats;
+  try {
+    const [aggRes, recentRes] = await Promise.all([
+      pg.query(
+        `SELECT
+           COUNT(*)::int AS total_cnt,
+           COALESCE(SUM(points_awarded), 0)::bigint AS total_pts,
+           COUNT(*) FILTER (WHERE created_at >= $1::timestamptz)::int AS today_cnt,
+           COALESCE(SUM(points_awarded) FILTER (WHERE created_at >= $1::timestamptz), 0)::bigint AS today_pts
+         FROM mystery_box_claims`,
+        [istDayStart]
+      ),
+      pg.query('SELECT * FROM mystery_box_claims ORDER BY created_at DESC LIMIT 50')
+    ]);
+    const row = aggRes.rows[0] || {};
+    stats = {
+      today_claims_count: Number(row.today_cnt || 0),
+      today_points_awarded: Number(row.today_pts || 0),
+      total_claims_count: Number(row.total_cnt || 0),
+      total_points_awarded: Number(row.total_pts || 0),
+      recent_claims: recentRes.rows
+    };
+  } catch (e) {
+    const allClaims = db.mystery_box_claims || [];
+    const todayPrefix = new Date().toISOString().split('T')[0];
+    const todayClaims = allClaims.filter(c => dateMatches(c.created_at, todayPrefix));
+    stats = {
+      today_claims_count: todayClaims.length,
+      today_points_awarded: todayClaims.reduce((acc, c) => acc + (c.points_awarded || 0), 0),
+      total_claims_count: allClaims.length,
+      total_points_awarded: allClaims.reduce((acc, c) => acc + (c.points_awarded || 0), 0),
+      recent_claims: allClaims.slice(0, 50)
+    };
+  }
 
   res.json({
     success: true,
@@ -5554,11 +6020,20 @@ app.post('/api/v1/withdraw/request', authenticateToken, async (req, res) => {
   });
 });
 
-app.get('/api/v1/withdraw/history', authenticateToken, (req, res) => {
+app.get('/api/v1/withdraw/history', authenticateToken, async (req, res) => {
   const db = readDb();
-  const userWds = db.withdrawals
-    .filter(w => w.user_id === req.user.id)
-    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+  let userWds = [];
+  try {
+    const { rows } = await pg.query(
+      'SELECT * FROM withdrawals WHERE user_id = $1 ORDER BY created_at DESC',
+      [req.user.id]
+    );
+    userWds = rows;
+  } catch (e) {
+    userWds = (db.withdrawals || [])
+      .filter(w => w.user_id === req.user.id)
+      .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+  }
 
   res.json({
     success: true,
