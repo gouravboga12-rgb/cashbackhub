@@ -16,11 +16,20 @@ for (const p of envPaths) {
   }
 }
 
+function getDefaultFromAddress(label = 'Perkfy') {
+  if (process.env.SMTP_FROM && process.env.SMTP_FROM.trim()) {
+    return process.env.SMTP_FROM.trim();
+  }
+  const user = process.env.SMTP_USER ? process.env.SMTP_USER.trim() : 'support@perkfy.co.in';
+  return `${label} <${user}>`;
+}
+
 function getTransporter() {
-  const host = process.env.SMTP_HOST || 'smtp.gmail.com';
-  const port = parseInt(process.env.SMTP_PORT || '587', 10);
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASSWORD ? process.env.SMTP_PASSWORD.replace(/\s+/g, '') : '';
+  const host = (process.env.SMTP_HOST || 'smtp.hostinger.com').trim();
+  const port = parseInt(process.env.SMTP_PORT || '465', 10);
+  const user = process.env.SMTP_USER ? process.env.SMTP_USER.trim() : '';
+  const rawPass = process.env.SMTP_PASSWORD || '';
+  const pass = host.toLowerCase().includes('gmail') ? rawPass.replace(/\s+/g, '') : rawPass.trim();
 
   if (!user || !pass) {
     console.warn('[SMTP] Missing SMTP_USER or SMTP_PASSWORD in environment variables');
@@ -32,6 +41,10 @@ function getTransporter() {
       host,
       port,
       secure: port === 465,
+      family: 4,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000,
       auth: { user, pass },
       tls: { rejectUnauthorized: false }
     });
@@ -41,11 +54,43 @@ function getTransporter() {
   }
 }
 
+async function sendMailWithRetry(mailOptions) {
+  const transporter = getTransporter();
+  if (!transporter) return null;
+
+  try {
+    return await transporter.sendMail(mailOptions);
+  } catch (err) {
+    // Retry once with a fresh connection on transient socket closure
+    const retryTransporter = getTransporter();
+    if (!retryTransporter) throw err;
+    return await retryTransporter.sendMail(mailOptions);
+  }
+}
+
+async function verifySmtpConnection() {
+  const transporter = getTransporter();
+  if (!transporter) {
+    return { success: false, error: 'Missing SMTP credentials' };
+  }
+  try {
+    await transporter.verify();
+    return {
+      success: true,
+      host: (process.env.SMTP_HOST || 'smtp.hostinger.com').trim(),
+      port: parseInt(process.env.SMTP_PORT || '465', 10),
+      user: process.env.SMTP_USER ? process.env.SMTP_USER.trim() : ''
+    };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
 /**
  * Send Sign Up OTP Verification Email
  */
 async function sendSignUpOtpEmail(toEmail, otp, userName = 'User') {
-  const from = process.env.SMTP_FROM || 'Perkfy <chvs2026@gmail.com>';
+  const from = getDefaultFromAddress('Perkfy');
   const mailOptions = {
     from,
     to: toEmail,
@@ -80,7 +125,7 @@ async function sendSignUpOtpEmail(toEmail, otp, userName = 'User') {
   }
 
   try {
-    const info = await transporter.sendMail(mailOptions);
+    const info = await sendMailWithRetry(mailOptions);
     console.log(`[SMTP] Sign-up OTP sent to ${toEmail}: ${info.messageId}`);
     return { success: true, messageId: info.messageId };
   } catch (error) {
@@ -93,7 +138,7 @@ async function sendSignUpOtpEmail(toEmail, otp, userName = 'User') {
  * Send Password Reset OTP Email
  */
 async function sendPasswordResetOtpEmail(toEmail, otp, userName = 'User') {
-  const from = process.env.SMTP_FROM || 'Perkfy <chvs2026@gmail.com>';
+  const from = getDefaultFromAddress('Perkfy');
   const mailOptions = {
     from,
     to: toEmail,
@@ -128,7 +173,7 @@ async function sendPasswordResetOtpEmail(toEmail, otp, userName = 'User') {
   }
 
   try {
-    const info = await transporter.sendMail(mailOptions);
+    const info = await sendMailWithRetry(mailOptions);
     console.log(`[SMTP] Password reset OTP sent to ${toEmail}: ${info.messageId}`);
     return { success: true, messageId: info.messageId };
   } catch (error) {
@@ -140,7 +185,8 @@ async function sendPasswordResetOtpEmail(toEmail, otp, userName = 'User') {
 module.exports = {
   sendSignUpOtpEmail,
   sendPasswordResetOtpEmail,
-  sendAdminWithdrawalAlertEmail
+  sendAdminWithdrawalAlertEmail,
+  verifySmtpConnection
 };
 
 /**
@@ -164,7 +210,7 @@ async function sendAdminWithdrawalAlertEmail(recipientEmails, withdrawalData) {
     return { success: false, message: 'No valid recipient emails' };
   }
 
-  const from = process.env.SMTP_FROM || 'Perkfy Alerts <chvs2026@gmail.com>';
+  const from = getDefaultFromAddress('Perkfy Alerts');
   const {
     user_name = 'User',
     user_email = 'N/A',
@@ -248,7 +294,7 @@ async function sendAdminWithdrawalAlertEmail(recipientEmails, withdrawalData) {
   }
 
   try {
-    const info = await transporter.sendMail(mailOptions);
+    const info = await sendMailWithRetry(mailOptions);
     console.log(`[SMTP] Admin withdrawal alert email sent to ${emailList.join(', ')}: ${info.messageId}`);
     return { success: true, messageId: info.messageId };
   } catch (error) {

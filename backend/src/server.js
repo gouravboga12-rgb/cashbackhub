@@ -450,14 +450,19 @@ app.post('/api/v1/auth/send-signup-otp', async (req, res) => {
 
     const mailResult = await sendSignUpOtpEmail(cleanEmail, otp, name || 'User');
 
+    if (!mailResult.success) {
+      return res.status(503).json({
+        success: false,
+        message: 'Unable to send verification OTP email right now. Please try again in a few moments.',
+        mailSent: false
+      });
+    }
+
     res.json({
       success: true,
-      message: mailResult.success
-        ? "Verification OTP sent to your email! Please check your Spam / Junk folder as well if you don't see it in your inbox."
-        : `Verification code generated: ${otp} (SMTP authentication pending)`,
+      message: 'Verification OTP sent to your email! Please check your inbox and Spam / Junk folder.',
       email: cleanEmail,
-      mailSent: mailResult.success,
-      devOtp: otp
+      mailSent: true
     });
   } catch (err) {
     console.error('Send signup OTP error:', err.message || err);
@@ -841,14 +846,19 @@ app.post('/api/v1/auth/forgot-password', async (req, res) => {
 
     const mailResult = await sendPasswordResetOtpEmail(cleanEmail, otp, user.name || 'User');
 
+    if (!mailResult.success) {
+      return res.status(503).json({
+        success: false,
+        message: 'Unable to send password reset OTP email right now. Please try again in a few moments.',
+        mailSent: false
+      });
+    }
+
     res.json({
       success: true,
-      message: mailResult.success
-        ? "Password reset OTP sent to your email! Please check your Spam / Junk folder as well if you don't see it in your inbox."
-        : `Password reset code generated: ${otp} (SMTP authentication pending)`,
+      message: 'Password reset OTP sent to your email! Please check your inbox and Spam / Junk folder.',
       email: cleanEmail,
-      mailSent: mailResult.success,
-      devOtp: otp
+      mailSent: true
     });
   } catch (err) {
     console.error('Forgot password error:', err.message || err);
