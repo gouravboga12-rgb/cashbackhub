@@ -16,6 +16,13 @@ const {
   logAdminAction, recordActivity, syncFromSupabase, getISTTimestamp, getISTDateString
 } = require('./db');
 const pg = require('./postgres');
+const {
+  canonicalizeEmail,
+  validateSignupEmail,
+  checkIdentityLedger,
+  recordSignupIdentity,
+  markIdentityDeleted
+} = require('./antiFraud');
 const { supabase } = require('./supabase');
 const { sendSignUpOtpEmail, sendPasswordResetOtpEmail, sendAdminWithdrawalAlertEmail } = require('./mailer');
 const https = require('https');
@@ -400,16 +407,17 @@ async function isMobileAlreadyInUse(db, cleanMobile, excludeUserId = null) {
 app.post('/api/v1/auth/send-signup-otp', async (req, res) => {
   try {
     const { email, name, mobile } = req.body;
-    if (!email) {
-      return res.status(400).json({ success: false, message: 'Email address is required' });
+    const emailCheck = validateSignupEmail(email);
+    if (!emailCheck.ok) {
+      return res.status(400).json({ success: false, message: emailCheck.message });
     }
 
-    const cleanEmail = email.toLowerCase().trim();
+    const { cleanEmail, canonicalEmail } = emailCheck;
     let db;
     try { db = await syncFromSupabase(); } catch (e) { db = readDb(); }
     if (!db.users) db.users = [];
 
-    const existingUser = db.users.find(u => u.email && u.email.toLowerCase().trim() === cleanEmail);
+    const existingUser = db.users.find(u => u.email && canonicalizeEmail(u.email) === canonicalEmail);
     if (existingUser) {
       return res.status(400).json({ success: false, message: 'An account with this email already exists. Please log in.' });
     }
@@ -423,8 +431,9 @@ app.post('/api/v1/auth/send-signup-otp', async (req, res) => {
       } catch (e) {}
     }
 
+    let cleanMobile = '';
     if (mobile) {
-      const cleanMobile = normalizeMobile(mobile);
+      cleanMobile = normalizeMobile(mobile);
       if (cleanMobile.length !== 10) {
         return res.status(400).json({ success: false, message: 'Please enter a valid 10-digit mobile number' });
       }
@@ -432,6 +441,14 @@ app.post('/api/v1/auth/send-signup-otp', async (req, res) => {
       if (mobileInUse) {
         return res.status(400).json({ success: false, message: 'An account with this mobile number already exists. Please log in.' });
       }
+    }
+
+    const priorIdentity = await checkIdentityLedger(pg, canonicalEmail, cleanMobile);
+    if (priorIdentity.inDeleteCooldown) {
+      return res.status(429).json({
+        success: false,
+        message: 'This email or mobile number was recently deleted. Please wait 24 hours before registering again.'
+      });
     }
 
     const otp = generateOTP();
@@ -488,7 +505,11 @@ app.post('/api/v1/auth/register', async (req, res) => {
     return res.status(400).json({ success: false, message: 'Name, email, and password are required' });
   }
 
-  const cleanEmail = email.toLowerCase().trim();
+  const emailCheck = validateSignupEmail(email);
+  if (!emailCheck.ok) {
+    return res.status(400).json({ success: false, message: emailCheck.message });
+  }
+  const { cleanEmail, canonicalEmail } = emailCheck;
 
   let db;
   try {
@@ -501,7 +522,7 @@ app.post('/api/v1/auth/register', async (req, res) => {
   if (!db.wallets) db.wallets = [];
   if (!db.wallet_transactions) db.wallet_transactions = [];
 
-  const existingUser = db.users.find(u => u.email && u.email.toLowerCase() === cleanEmail);
+  const existingUser = db.users.find(u => u.email && canonicalizeEmail(u.email) === canonicalEmail);
   if (existingUser) {
     return res.status(400).json({ success: false, message: 'An account with this email already exists' });
   }
@@ -525,6 +546,14 @@ app.post('/api/v1/auth/register', async (req, res) => {
     return res.status(400).json({ success: false, message: 'An account with this mobile number already exists. Please log in or use a different number.' });
   }
 
+  const priorIdentity = await checkIdentityLedger(pg, canonicalEmail, cleanMobile);
+  if (priorIdentity.inDeleteCooldown) {
+    return res.status(429).json({
+      success: false,
+      message: 'This email or mobile number was recently deleted. Please wait 24 hours before registering again.'
+    });
+  }
+
   // ── Referral Code Validation (optional field) ──────────────────────────────
   let referrerUser = null;
   const cleanRefCode = referral_code ? referral_code.trim().toUpperCase() : '';
@@ -545,7 +574,7 @@ app.post('/api/v1/auth/register', async (req, res) => {
     if (!referrerUser) {
       return res.status(400).json({ success: false, message: 'Invalid referral code. Please verify the code or leave it blank.' });
     }
-    if (referrerUser.email && referrerUser.email.toLowerCase() === cleanEmail) {
+    if (referrerUser.email && canonicalizeEmail(referrerUser.email) === canonicalEmail) {
       return res.status(400).json({ success: false, message: 'You cannot use your own referral code.' });
     }
   }
@@ -614,6 +643,17 @@ app.post('/api/v1/auth/register', async (req, res) => {
   const existingCodes = db.users.map(u => u.referral_code).filter(Boolean);
   const newUserReferralCode = generateUniqueReferralCode(existingCodes);
 
+  const signupBonus = (db.platform_settings?.signup_bonus_points !== undefined)
+    ? Math.max(0, parseInt(db.platform_settings.signup_bonus_points, 10) || 0)
+    : 100;
+
+  const referralReward = (db.platform_settings?.referral_reward_points !== undefined)
+    ? Math.max(0, parseInt(db.platform_settings.referral_reward_points, 10) || 0)
+    : 100;
+
+  const effectiveSignupBonus = priorIdentity.hasPriorAccount ? 0 : signupBonus;
+  const eligibleForReferral = Boolean(referrerUser) && !priorIdentity.hasPriorAccount;
+
   const newUser = {
     id: userId,
     name,
@@ -625,48 +665,44 @@ app.post('/api/v1/auth/register', async (req, res) => {
     status: 'active',
     auth_provider: 'email',
     referral_code: newUserReferralCode,
-    referred_by: referrerUser ? referrerUser.id : null,
+    referred_by: eligibleForReferral ? referrerUser.id : null,
     created_at: getISTTimestamp()
   };
-
-  const signupBonus = (db.platform_settings?.signup_bonus_points !== undefined)
-    ? Math.max(0, parseInt(db.platform_settings.signup_bonus_points, 10) || 0)
-    : 100;
-
-  const referralReward = (db.platform_settings?.referral_reward_points !== undefined)
-    ? Math.max(0, parseInt(db.platform_settings.referral_reward_points, 10) || 0)
-    : 100;
 
   const newWallet = {
     id: `wal_${Date.now()}`,
     user_id: userId,
-    available_points: signupBonus, // Configurable Welcome Bonus
-    total_earned: signupBonus,
+    available_points: effectiveSignupBonus,
+    total_earned: effectiveSignupBonus,
     total_redeemed: 0,
     updated_at: getISTTimestamp()
   };
 
-  const welcomeTx = {
-    id: `tx_${Date.now()}`,
-    user_id: userId,
-    user_name: name,
-    type: 'Welcome Bonus',
-    points: signupBonus,
-    balance_before: 0,
-    balance_after: signupBonus,
-    reference_id: `WELCOME-${userId}`,
-    description: `Welcome bonus for joining Perkfy (+${signupBonus} pts)`,
-    status: 'Completed',
-    created_at: getISTTimestamp()
-  };
+  let welcomeTx = null;
+  if (effectiveSignupBonus > 0) {
+    welcomeTx = {
+      id: `tx_${Date.now()}`,
+      user_id: userId,
+      user_name: name,
+      type: 'Welcome Bonus',
+      points: effectiveSignupBonus,
+      balance_before: 0,
+      balance_after: effectiveSignupBonus,
+      reference_id: `WELCOME-${userId}`,
+      description: `Welcome bonus for joining Perkfy (+${effectiveSignupBonus} pts)`,
+      status: 'Completed',
+      created_at: getISTTimestamp()
+    };
+    db.wallet_transactions.unshift(welcomeTx);
+  }
 
   db.users.unshift(newUser);
   db.wallets.unshift(newWallet);
-  db.wallet_transactions.unshift(welcomeTx);
 
-  // ── Credit Referrer Wallet if valid referral code was used ──────────────────
-  if (referrerUser) {
+  // ── Credit Referrer Wallet ONLY if identity has never registered before ─────
+  if (eligibleForReferral) {
     let referrerWallet = db.wallets.find(w => w.user_id === referrerUser.id);
+    let prevBal = 0;
     if (!referrerWallet) {
       referrerWallet = {
         id: `wal_${Date.now() + 1}`,
@@ -679,32 +715,33 @@ app.post('/api/v1/auth/register', async (req, res) => {
       };
       db.wallets.push(referrerWallet);
     } else {
-      const prevBal = referrerWallet.available_points || 0;
+      prevBal = referrerWallet.available_points || 0;
       referrerWallet.available_points = prevBal + referralReward;
       referrerWallet.total_earned = (referrerWallet.total_earned || 0) + referralReward;
       referrerWallet.updated_at = getISTTimestamp();
-      const referralTx = {
-        id: `tx_${Date.now() + 2}`,
-        user_id: referrerUser.id,
-        user_name: referrerUser.name,
-        type: 'Referral Reward',
-        points: referralReward,
-        balance_before: prevBal,
-        balance_after: prevBal + referralReward,
-        reference_id: `REF-${userId}`,
-        description: `Referral Reward: ${name} joined using your code ${referrerUser.referral_code || cleanRefCode} (+${referralReward} pts)`,
-        status: 'Completed',
-        created_at: getISTTimestamp()
-      };
-      db.wallet_transactions.unshift(referralTx);
-      await pgUpsertWallet(referrerWallet);
-      await pgInsertTransaction(referralTx);
-      if (supabase) {
-        try {
-          await supabase.from('wallets').upsert([referrerWallet], { onConflict: 'id' });
-          await supabase.from('wallet_transactions').upsert([referralTx], { onConflict: 'id' });
-        } catch (e) { console.warn('Referrer wallet update note:', e.message); }
-      }
+    }
+
+    const referralTx = {
+      id: `tx_${Date.now() + 2}`,
+      user_id: referrerUser.id,
+      user_name: referrerUser.name,
+      type: 'Referral Reward',
+      points: referralReward,
+      balance_before: prevBal,
+      balance_after: prevBal + referralReward,
+      reference_id: `REF-${userId}`,
+      description: `Referral Reward: ${name} joined using your code ${referrerUser.referral_code || cleanRefCode} (+${referralReward} pts)`,
+      status: 'Completed',
+      created_at: getISTTimestamp()
+    };
+    db.wallet_transactions.unshift(referralTx);
+    await pgUpsertWallet(referrerWallet);
+    await pgInsertTransaction(referralTx);
+    if (supabase) {
+      try {
+        await supabase.from('wallets').upsert([referrerWallet], { onConflict: 'id' });
+        await supabase.from('wallet_transactions').upsert([referralTx], { onConflict: 'id' });
+      } catch (e) { console.warn('Referrer wallet update note:', e.message); }
     }
 
     try {
@@ -724,13 +761,22 @@ app.post('/api/v1/auth/register', async (req, res) => {
   // Direct atomic relational PostgreSQL commit (RDS-ready: guarantees zero missed registrations)
   await pgUpsertUser(newUser);
   await pgUpsertWallet(newWallet);
-  await pgInsertTransaction(welcomeTx);
+  if (welcomeTx) await pgInsertTransaction(welcomeTx);
+  await recordSignupIdentity(pg, {
+    canonicalEmail,
+    rawEmail: cleanEmail,
+    mobile: cleanMobile,
+    userId,
+    referredBy: newUser.referred_by,
+    welcomeCredited: effectiveSignupBonus > 0,
+    referralCredited: eligibleForReferral
+  });
 
   if (supabase) {
     try {
       await supabase.from('users').upsert([newUser], { onConflict: 'id' });
       await supabase.from('wallets').upsert([newWallet], { onConflict: 'id' });
-      await supabase.from('wallet_transactions').upsert([welcomeTx], { onConflict: 'id' });
+      if (welcomeTx) await supabase.from('wallet_transactions').upsert([welcomeTx], { onConflict: 'id' });
     } catch (e) {
       console.warn('Direct Supabase insert note:', e.message);
     }
@@ -739,8 +785,10 @@ app.post('/api/v1/auth/register', async (req, res) => {
   await writeDb(db);
 
   // Trigger in-app notifications
-  createNotification(userId, '✨ Welcome to Perkfy!', `Welcome aboard, ${name}! +${signupBonus} Welcome Points have been credited to your wallet.`, 'welcome').catch(() => {});
-  if (referrerUser) {
+  if (effectiveSignupBonus > 0) {
+    createNotification(userId, '✨ Welcome to Perkfy!', `Welcome aboard, ${name}! +${effectiveSignupBonus} Welcome Points have been credited to your wallet.`, 'welcome').catch(() => {});
+  }
+  if (eligibleForReferral) {
     createNotification(referrerUser.id, '🎉 Referral Bonus Earned!', `${name} joined using your code ${referrerUser.referral_code || cleanRefCode}! +${referralReward} Points credited to your wallet.`, 'referral').catch(() => {});
   }
 
@@ -751,8 +799,10 @@ app.post('/api/v1/auth/register', async (req, res) => {
       user_email: cleanEmail,
       type: 'referral',
       title: 'New User Registered',
-      points: signupBonus,
-      details: `Account created with ${signupBonus} Welcome Points bonus${referrerUser ? ` via referral code ${referrerUser.referral_code || cleanRefCode}` : ''}`
+      points: effectiveSignupBonus,
+      details: effectiveSignupBonus > 0
+        ? `Account created with ${effectiveSignupBonus} Welcome Points bonus${eligibleForReferral ? ` via referral code ${referrerUser.referral_code || cleanRefCode}` : ''}`
+        : 'Account re-registered (no repeat welcome/referral bonus)'
     });
   } catch (e) {}
 
@@ -760,7 +810,9 @@ app.post('/api/v1/auth/register', async (req, res) => {
 
   res.status(201).json({
     success: true,
-    message: `Account created successfully with ${signupBonus} bonus points!`,
+    message: effectiveSignupBonus > 0
+      ? `Account created successfully with ${effectiveSignupBonus} bonus points!`
+      : 'Account created successfully!',
     token,
     user: {
       id: newUser.id,
@@ -1117,10 +1169,75 @@ app.delete('/api/v1/users/self', authenticateToken, async (req, res) => {
     }
 
     const userIndex = (db.users || []).findIndex(u => u.id === userId);
-    const user = userIndex !== -1 ? db.users[userIndex] : null;
+    let user = userIndex !== -1 ? db.users[userIndex] : null;
+    if (!user && pg && pg.query) {
+      try {
+        const uRes = await pg.query('SELECT * FROM users WHERE id = $1 LIMIT 1', [userId]);
+        if (uRes.rows && uRes.rows[0]) user = uRes.rows[0];
+      } catch (e) {}
+    }
 
     const userName = user ? user.name : (req.user.name || 'User');
     const userEmail = user ? user.email : (req.user.email || '');
+    const userMobile = user ? normalizeMobile(user.mobile || '') : '';
+
+    // 0. Record permanent deletion in anti-fraud ledger + reverse hit-and-run referrals (<24h)
+    await markIdentityDeleted(pg, {
+      canonicalEmail: canonicalizeEmail(userEmail),
+      rawEmail: (userEmail || '').toLowerCase().trim(),
+      mobile: userMobile,
+      userId
+    });
+
+    if (user && user.referred_by && user.created_at && pg && pg.query) {
+      const ageMs = Date.now() - new Date(user.created_at).getTime();
+      if (ageMs >= 0 && ageMs < 24 * 60 * 60 * 1000) {
+        try {
+          const [refTxRes, revExistsRes] = await Promise.all([
+            pg.query("SELECT * FROM wallet_transactions WHERE reference_id = $1 AND type = 'Referral Reward' LIMIT 1", [`REF-${userId}`]),
+            pg.query('SELECT id FROM wallet_transactions WHERE reference_id = $1 LIMIT 1', [`REF-REV-${userId}`])
+          ]);
+          const refTx = refTxRes.rows && refTxRes.rows[0];
+          if (refTx && (!revExistsRes.rows || revExistsRes.rows.length === 0)) {
+            const rwRes = await pg.query('SELECT * FROM wallets WHERE user_id = $1 LIMIT 1', [refTx.user_id]);
+            const refWallet = (rwRes.rows && rwRes.rows[0]) || (db.wallets || []).find(w => w.user_id === refTx.user_id);
+            if (refWallet) {
+              const origPts = Math.max(0, Number(refTx.points) || 0);
+              const balBefore = Number(refWallet.available_points || 0);
+              const deductPts = Math.min(balBefore, origPts);
+              refWallet.available_points = balBefore - deductPts;
+              refWallet.updated_at = getISTTimestamp();
+
+              const memWallet = (db.wallets || []).find(w => w.user_id === refTx.user_id);
+              if (memWallet) {
+                memWallet.available_points = refWallet.available_points;
+                memWallet.updated_at = refWallet.updated_at;
+              }
+
+              const revTx = {
+                id: `tx_${Date.now()}_refrev`,
+                user_id: refTx.user_id,
+                user_name: refTx.user_name || 'User',
+                type: 'Referral Reversal',
+                points: -deductPts,
+                balance_before: balBefore,
+                balance_after: refWallet.available_points,
+                reference_id: `REF-REV-${userId}`,
+                description: `Referral reward reversed (${userName} deleted account within 24 hours)`,
+                status: 'Completed',
+                created_at: getISTTimestamp()
+              };
+              if (!db.wallet_transactions) db.wallet_transactions = [];
+              db.wallet_transactions.unshift(revTx);
+              await pgUpsertWallet(refWallet);
+              await pgInsertTransaction(revTx);
+            }
+          }
+        } catch (revErr) {
+          console.warn('Referral reversal note:', revErr.message);
+        }
+      }
+    }
 
     // 1. Delete from PostgreSQL database engine (AWS EC2)
     let pgClient = null;
@@ -1228,57 +1345,72 @@ app.delete('/api/v1/users/self', authenticateToken, async (req, res) => {
 // Google Authentication (Login & Auto-Register)
 app.post('/api/v1/auth/google', async (req, res) => {
   try {
-    const { credential, id_token, email: fallbackEmail, name: fallbackName, avatar: fallbackAvatar } = req.body;
-    const tokenToVerify = credential || id_token;
+    const { credential, id_token, access_token } = req.body;
+    const tokenToVerify = credential || id_token || access_token;
 
     let googleUser = null;
 
-    if (tokenToVerify) {
-      try {
-        if (googleClient) {
-          const ticket = await googleClient.verifyIdToken({
-            idToken: tokenToVerify,
-            audience: GOOGLE_CLIENT_ID,
-          });
-          const payload = ticket.getPayload();
-          googleUser = {
-            email: payload.email,
-            name: payload.name || payload.given_name || 'Google User',
-            avatar: payload.picture || '',
-            googleId: payload.sub,
-          };
-        }
-      } catch (verifyErr) {
-        console.warn('Google ID token verification failed locally, trying tokeninfo endpoint:', verifyErr.message);
+    if (tokenToVerify && typeof tokenToVerify === 'string') {
+      const isJwt = tokenToVerify.split('.').length === 3;
+      if (isJwt) {
         try {
-          const resp = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${tokenToVerify}`);
-          if (resp.ok) {
-            const payload = await resp.json();
+          if (googleClient) {
+            const ticket = await googleClient.verifyIdToken({
+              idToken: tokenToVerify,
+              audience: GOOGLE_CLIENT_ID,
+            });
+            const payload = ticket.getPayload();
             googleUser = {
               email: payload.email,
-              name: payload.name || 'Google User',
+              name: payload.name || payload.given_name || 'Google User',
               avatar: payload.picture || '',
               googleId: payload.sub,
             };
           }
-        } catch (fetchErr) {
-          console.warn('Tokeninfo endpoint fetch failed:', fetchErr.message);
+        } catch (verifyErr) {
+          console.warn('Google ID token verification failed locally, trying tokeninfo endpoint:', verifyErr.message);
+          try {
+            const resp = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(tokenToVerify)}`);
+            if (resp.ok) {
+              const payload = await resp.json();
+              if (payload && payload.email) {
+                googleUser = {
+                  email: payload.email,
+                  name: payload.name || 'Google User',
+                  avatar: payload.picture || '',
+                  googleId: payload.sub,
+                };
+              }
+            }
+          } catch (fetchErr) {
+            console.warn('Tokeninfo endpoint fetch failed:', fetchErr.message);
+          }
+        }
+      } else {
+        // Mobile Expo Google Sign-In sends OAuth2 access_token (ya29.*); verify via official Google userinfo endpoint
+        try {
+          const resp = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+            headers: { Authorization: `Bearer ${tokenToVerify}` }
+          });
+          if (resp.ok) {
+            const payload = await resp.json();
+            if (payload && payload.email) {
+              googleUser = {
+                email: payload.email,
+                name: payload.name || payload.given_name || 'Google User',
+                avatar: payload.picture || '',
+                googleId: payload.sub,
+              };
+            }
+          }
+        } catch (userInfoErr) {
+          console.warn('Google userinfo endpoint fetch failed:', userInfoErr.message);
         }
       }
     }
 
-    // Fallback if client sends decoded user payload directly
-    if (!googleUser && fallbackEmail) {
-      googleUser = {
-        email: fallbackEmail,
-        name: fallbackName || 'Google User',
-        avatar: fallbackAvatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80',
-        googleId: `goog_${Date.now()}`
-      };
-    }
-
     if (!googleUser || !googleUser.email) {
-      return res.status(400).json({ success: false, message: 'Google authentication failed: unable to verify credentials' });
+      return res.status(401).json({ success: false, message: 'Google authentication failed: invalid or missing Google token' });
     }
 
     let db;
@@ -1293,7 +1425,8 @@ app.post('/api/v1/auth/google', async (req, res) => {
     if (!db.wallet_transactions) db.wallet_transactions = [];
 
     const cleanEmail = googleUser.email.toLowerCase().trim();
-    let user = db.users.find(u => u.email && u.email.toLowerCase() === cleanEmail);
+    const canonicalEmail = canonicalizeEmail(cleanEmail);
+    let user = db.users.find(u => u.email && (u.email.toLowerCase() === cleanEmail || canonicalizeEmail(u.email) === canonicalEmail));
 
     if (!user && supabase) {
       try {
@@ -1310,6 +1443,7 @@ app.post('/api/v1/auth/google', async (req, res) => {
       : 100;
 
     let isNewUser = false;
+    let effectiveSignupBonus = signupBonus;
 
     if (user) {
       if (!user.avatar && googleUser.avatar) {
@@ -1317,6 +1451,15 @@ app.post('/api/v1/auth/google', async (req, res) => {
         await writeDb(db);
       }
     } else {
+      const priorIdentity = await checkIdentityLedger(pg, canonicalEmail, '');
+      if (priorIdentity.inDeleteCooldown) {
+        return res.status(429).json({
+          success: false,
+          message: 'This account was recently deleted. Please wait 24 hours before registering again.'
+        });
+      }
+
+      effectiveSignupBonus = priorIdentity.hasPriorAccount ? 0 : signupBonus;
       isNewUser = true;
       const userId = `usr_g_${Date.now()}`;
       const salt = bcrypt.genSaltSync(10);
@@ -1342,40 +1485,52 @@ app.post('/api/v1/auth/google', async (req, res) => {
       const newWallet = {
         id: `wal_${Date.now()}`,
         user_id: userId,
-        available_points: signupBonus,
-        total_earned: signupBonus,
+        available_points: effectiveSignupBonus,
+        total_earned: effectiveSignupBonus,
         total_redeemed: 0,
         updated_at: getISTTimestamp()
       };
 
-      const welcomeTx = {
-        id: `tx_${Date.now()}`,
-        user_id: userId,
-        user_name: user.name,
-        type: 'Welcome Bonus',
-        points: signupBonus,
-        balance_before: 0,
-        balance_after: signupBonus,
-        reference_id: `WELCOME-${userId}`,
-        description: `Welcome bonus for joining Perkfy with Google (+${signupBonus} pts)`,
-        status: 'Completed',
-        created_at: getISTTimestamp()
-      };
+      let welcomeTx = null;
+      if (effectiveSignupBonus > 0) {
+        welcomeTx = {
+          id: `tx_${Date.now()}`,
+          user_id: userId,
+          user_name: user.name,
+          type: 'Welcome Bonus',
+          points: effectiveSignupBonus,
+          balance_before: 0,
+          balance_after: effectiveSignupBonus,
+          reference_id: `WELCOME-${userId}`,
+          description: `Welcome bonus for joining Perkfy with Google (+${effectiveSignupBonus} pts)`,
+          status: 'Completed',
+          created_at: getISTTimestamp()
+        };
+        db.wallet_transactions.push(welcomeTx);
+      }
 
       db.users.push(user);
       db.wallets.push(newWallet);
-      db.wallet_transactions.push(welcomeTx);
 
       // Direct atomic relational PostgreSQL commit for Google Sign-In users
       await pgUpsertUser(user);
       await pgUpsertWallet(newWallet);
-      await pgInsertTransaction(welcomeTx);
+      if (welcomeTx) await pgInsertTransaction(welcomeTx);
+      await recordSignupIdentity(pg, {
+        canonicalEmail,
+        rawEmail: cleanEmail,
+        mobile: '',
+        userId,
+        referredBy: null,
+        welcomeCredited: effectiveSignupBonus > 0,
+        referralCredited: false
+      });
 
       if (supabase) {
         try {
           await supabase.from('users').upsert([user], { onConflict: 'id' });
           await supabase.from('wallets').upsert([newWallet], { onConflict: 'id' });
-          await supabase.from('wallet_transactions').upsert([welcomeTx], { onConflict: 'id' });
+          if (welcomeTx) await supabase.from('wallet_transactions').upsert([welcomeTx], { onConflict: 'id' });
         } catch (e) {}
       }
 
@@ -1388,8 +1543,10 @@ app.post('/api/v1/auth/google', async (req, res) => {
           user_email: user.email,
           type: 'referral',
           title: 'Google Sign-Up Bonus',
-          points: signupBonus,
-          details: `Account created with ${signupBonus} Welcome Points via Google Sign-In`
+          points: effectiveSignupBonus,
+          details: effectiveSignupBonus > 0
+            ? `Account created with ${effectiveSignupBonus} Welcome Points via Google Sign-In`
+            : 'Google account re-registered (no repeat welcome bonus)'
         });
       } catch (e) {}
     }
@@ -1402,7 +1559,9 @@ app.post('/api/v1/auth/google', async (req, res) => {
       success: true,
       is_new_user: isNewUser,
       needs_mobile: needsMobile,
-      message: isNewUser ? `Welcome to Perkfy! ${signupBonus} Welcome points credited.` : 'Login successful with Google',
+      message: isNewUser
+        ? (effectiveSignupBonus > 0 ? `Welcome to Perkfy! ${effectiveSignupBonus} Welcome points credited.` : 'Welcome back to Perkfy!')
+        : 'Login successful with Google',
       token,
       user: {
         id: user.id,
@@ -1451,10 +1610,13 @@ app.post('/api/v1/auth/complete-profile', authenticateToken, async (req, res) =>
     if (name && name.trim()) user.name = name.trim();
     await pgUpsertUser(user);
 
+    const userCanonEmail = canonicalizeEmail(user.email || '');
+    const priorIdentity = await checkIdentityLedger(pg, userCanonEmail, cleanMobile, user.id);
+
     if (referral_code && !user.referred_by) {
       const cleanRef = referral_code.trim().toUpperCase();
       const referrer = db.users.find(u => u.referral_code && u.referral_code.toUpperCase() === cleanRef && u.id !== user.id);
-      if (referrer) {
+      if (referrer && !priorIdentity.hasPriorAccount && canonicalizeEmail(referrer.email) !== userCanonEmail) {
         user.referred_by = referrer.id || referrer.referral_code;
 
         const referralReward = (db.platform_settings?.referral_reward_points !== undefined)
@@ -1496,8 +1658,6 @@ app.post('/api/v1/auth/complete-profile', authenticateToken, async (req, res) =>
         };
         if (!db.wallet_transactions) db.wallet_transactions = [];
         db.wallet_transactions.unshift(referralTx);
-      await pgUpsertWallet(referrerWallet);
-      await pgInsertTransaction(referralTx);
 
         // Direct atomic PostgreSQL commit for Google user profile/referral & referrer wallet
         await pgUpsertUser(user);
@@ -1543,6 +1703,16 @@ app.post('/api/v1/auth/complete-profile', authenticateToken, async (req, res) =>
         } catch (e) {}
       }
     }
+
+    await recordSignupIdentity(pg, {
+      canonicalEmail: userCanonEmail,
+      rawEmail: (user.email || '').toLowerCase().trim(),
+      mobile: cleanMobile,
+      userId: user.id,
+      referredBy: user.referred_by || null,
+      welcomeCredited: true,
+      referralCredited: Boolean(user.referred_by)
+    });
 
     await writeDb(db);
 
