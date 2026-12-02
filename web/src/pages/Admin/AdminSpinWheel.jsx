@@ -37,6 +37,8 @@ export default function AdminSpinWheel() {
   const [savingRatio, setSavingRatio] = useState(false);
   const [savingReferral, setSavingReferral] = useState(false);
   const [savingWithdrawalLimit, setSavingWithdrawalLimit] = useState(false);
+  const [adStrategy, setAdStrategy] = useState('ADMOB_FIRST');
+  const [savingAdStrategy, setSavingAdStrategy] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
   const [simResults, setSimResults] = useState(null);
   const [simulating, setSimulating] = useState(false);
@@ -85,6 +87,11 @@ export default function AdminSpinWheel() {
           setMinWithdrawalRupees(res.data.min_withdrawal_rupees);
         } else if (res.data.platform_settings?.min_withdrawal_rupees !== undefined) {
           setMinWithdrawalRupees(res.data.platform_settings.min_withdrawal_rupees);
+        }
+        if (res.data.ad_strategy !== undefined) {
+          setAdStrategy(res.data.ad_strategy);
+        } else if (res.data.platform_settings?.ad_strategy !== undefined) {
+          setAdStrategy(res.data.platform_settings.ad_strategy);
         }
       }
     } catch (err) {
@@ -397,6 +404,39 @@ export default function AdminSpinWheel() {
       alert(err.response?.data?.message || 'Error updating referral reward points.');
     } finally {
       setSavingReferral(false);
+    }
+  };
+
+  const handleSaveAdStrategy = async () => {
+    try {
+      setSavingAdStrategy(true);
+      const payload = { ad_strategy: adStrategy };
+      let responseData = null;
+      try {
+        const res = await adminApi.put('/admin/settings', payload);
+        if (res.data?.success) responseData = res.data;
+      } catch (e1) {
+        const res2 = await adminApi.put('/admin/spin-wheel', payload);
+        if (res2.data?.success) responseData = res2.data;
+      }
+      if (responseData) {
+        const savedMode = responseData.platform_settings?.ad_strategy || responseData.ad_strategy || adStrategy;
+        setAdStrategy(savedMode);
+        if (responseData.platform_settings) {
+          syncPlatformSettingsLocal(responseData.platform_settings);
+        }
+        const labels = {
+          ADMOB_FIRST: 'AdMob Primary (Unity Backup)',
+          ADMOB_ONLY: 'AdMob Only',
+          UNITY_FIRST: 'Unity Primary (AdMob Backup)',
+          UNITY_ONLY: 'Unity Ads Only'
+        };
+        showToast(`Live Ad Network switched to: ${labels[savedMode] || savedMode}`);
+      }
+    } catch (err) {
+      alert(err.response?.data?.message || 'Error updating live ad network strategy.');
+    } finally {
+      setSavingAdStrategy(false);
     }
   };
 
@@ -1015,6 +1055,135 @@ export default function AdminSpinWheel() {
               Users must withdraw at least ₹{parseInt(minWithdrawalRupees, 10) || 100} ({((parseInt(minWithdrawalRupees, 10) || 100) * (parseInt(pointsToRupeeRatio, 10) || 10)).toLocaleString()} Pts). Auto-synced with conversion ratio.
             </p>
           </div>
+        </div>
+      </div>
+
+      {/* Live Mobile Ad Network Control */}
+      <div style={{
+        background: '#FFFFFF',
+        border: '1px solid #E2E8F0',
+        borderRadius: '14px',
+        padding: '20px 22px',
+        boxShadow: '0 4px 12px rgba(0,0,0,0.03)'
+      }}>
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '12px',
+          marginBottom: '14px'
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <div style={{
+              width: '36px',
+              height: '36px',
+              borderRadius: '10px',
+              background: '#EEF2FF',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center'
+            }}>
+              <Tv size={18} color="#4F46E5" />
+            </div>
+            <div>
+              <h2 style={{ margin: 0, fontSize: '1.02rem', fontWeight: 700, color: '#0F172A' }}>
+                Ad Network Control (Mobile AdMob ↔ Unity Toggle)
+              </h2>
+              <p style={{ margin: 0, fontSize: '0.78rem', color: '#64748B' }}>
+                Switch live ad priority on user phones without an app update (applies to v1.2.3+ on next app open).
+              </p>
+            </div>
+          </div>
+
+          <button
+            onClick={handleSaveAdStrategy}
+            disabled={savingAdStrategy}
+            style={{
+              background: '#4F46E5',
+              color: '#FFFFFF',
+              border: 'none',
+              borderRadius: '8px',
+              padding: '8px 16px',
+              fontSize: '0.84rem',
+              fontWeight: 700,
+              cursor: savingAdStrategy ? 'not-allowed' : 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              boxShadow: '0 2px 6px rgba(79, 70, 229, 0.25)'
+            }}
+          >
+            <Save size={14} />
+            {savingAdStrategy ? 'Saving...' : 'Save Ad Network'}
+          </button>
+        </div>
+
+        <div style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+          gap: '12px'
+        }}>
+          {[
+            {
+              value: 'ADMOB_FIRST',
+              title: 'AdMob Primary (Unity Backup)',
+              desc: 'Recommended when AdMob has no limit. Falls back to Unity automatically if AdMob fails.'
+            },
+            {
+              value: 'ADMOB_ONLY',
+              title: 'AdMob Only',
+              desc: 'Uses Google AdMob strictly. Unity Ads will not be shown.'
+            },
+            {
+              value: 'UNITY_FIRST',
+              title: 'Unity Primary (AdMob Backup)',
+              desc: 'Plays Unity Ads first; uses AdMob only if Unity fails to load.'
+            },
+            {
+              value: 'UNITY_ONLY',
+              title: 'Unity Ads Only',
+              desc: 'Switches all updated phones to Unity Ads immediately (use if AdMob hits a limit).'
+            }
+          ].map((opt) => {
+            const active = adStrategy === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => setAdStrategy(opt.value)}
+                style={{
+                  textAlign: 'left',
+                  padding: '13px 14px',
+                  borderRadius: '10px',
+                  border: active ? '2px solid #4F46E5' : '1.5px solid #E2E8F0',
+                  background: active ? '#EEF2FF' : '#F8FAFC',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '4px',
+                  transition: 'all 0.15s ease'
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                  <span style={{ fontSize: '0.86rem', fontWeight: 700, color: active ? '#312E81' : '#0F172A' }}>
+                    {opt.title}
+                  </span>
+                  <span style={{
+                    width: '14px',
+                    height: '14px',
+                    borderRadius: '50%',
+                    border: active ? '4px solid #4F46E5' : '2px solid #94A3B8',
+                    background: '#FFFFFF',
+                    flexShrink: 0
+                  }} />
+                </div>
+                <span style={{ fontSize: '0.74rem', color: active ? '#4338CA' : '#64748B', lineHeight: 1.35 }}>
+                  {opt.desc}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </div>
 

@@ -19,8 +19,11 @@ const pg = require('./postgres');
 const {
   canonicalizeEmail,
   validateSignupEmail,
+  validateIndianMobile,
+  checkOtpRateLimit,
   checkIdentityLedger,
   recordSignupIdentity,
+  unlockPendingReferralReward,
   markIdentityDeleted
 } = require('./antiFraud');
 const { supabase } = require('./supabase');
@@ -31,6 +34,19 @@ const fs = require('fs');
 const { upload, uploadToS3, deleteFromS3 } = require('./s3');
 
 const app = express();
+app.set('trust proxy', 1);
+
+async function triggerReferralUnlock(db, reqUser) {
+  return unlockPendingReferralReward(pg, db, reqUser, {
+    pgUpsertWallet,
+    pgInsertTransaction,
+    recordActivity,
+    createNotification,
+    getUserPushToken,
+    sendExpoPushNotification,
+    getISTTimestamp
+  });
+}
 
 const uploadsDir = path.join(__dirname, '../uploads');
 if (!fs.existsSync(uploadsDir)) {
@@ -433,10 +449,11 @@ app.post('/api/v1/auth/send-signup-otp', async (req, res) => {
 
     let cleanMobile = '';
     if (mobile) {
-      cleanMobile = normalizeMobile(mobile);
-      if (cleanMobile.length !== 10) {
-        return res.status(400).json({ success: false, message: 'Please enter a valid 10-digit mobile number' });
+      const mobileCheck = validateIndianMobile(mobile);
+      if (!mobileCheck.ok) {
+        return res.status(400).json({ success: false, message: mobileCheck.message });
       }
+      cleanMobile = mobileCheck.cleanMobile;
       const mobileInUse = await isMobileAlreadyInUse(db, cleanMobile);
       if (mobileInUse) {
         return res.status(400).json({ success: false, message: 'An account with this mobile number already exists. Please log in.' });
@@ -449,6 +466,11 @@ app.post('/api/v1/auth/send-signup-otp', async (req, res) => {
         success: false,
         message: 'This email or mobile number was recently deleted. Please wait 24 hours before registering again.'
       });
+    }
+
+    const rateCheck = checkOtpRateLimit(canonicalEmail, req.ip);
+    if (!rateCheck.ok) {
+      return res.status(429).json({ success: false, message: rateCheck.message });
     }
 
     const otp = generateOTP();
@@ -536,11 +558,12 @@ app.post('/api/v1/auth/register', async (req, res) => {
     } catch (e) {}
   }
 
-  // ── Mobile Number Uniqueness Validation ───────────────────────────────────
-  const cleanMobile = normalizeMobile(mobile);
-  if (!cleanMobile || cleanMobile.length !== 10) {
-    return res.status(400).json({ success: false, message: 'A valid 10-digit mobile number is required' });
+  // ── Strict Indian Mobile Number Validation ─────────────────────────────────
+  const mobileCheck = validateIndianMobile(mobile);
+  if (!mobileCheck.ok) {
+    return res.status(400).json({ success: false, message: mobileCheck.message });
   }
+  const cleanMobile = mobileCheck.cleanMobile;
   const mobileInUse = await isMobileAlreadyInUse(db, cleanMobile);
   if (mobileInUse) {
     return res.status(400).json({ success: false, message: 'An account with this mobile number already exists. Please log in or use a different number.' });
@@ -699,64 +722,21 @@ app.post('/api/v1/auth/register', async (req, res) => {
   db.users.unshift(newUser);
   db.wallets.unshift(newWallet);
 
-  // ── Credit Referrer Wallet ONLY if identity has never registered before ─────
+  // Activity-gated Referral Reward: held in signup_identity_ledger until the friend completes 1 verified action
   if (eligibleForReferral) {
-    let referrerWallet = db.wallets.find(w => w.user_id === referrerUser.id);
-    let prevBal = 0;
-    if (!referrerWallet) {
-      referrerWallet = {
-        id: `wal_${Date.now() + 1}`,
-        user_id: referrerUser.id,
-        user_email: referrerUser.email || undefined,
-        available_points: referralReward,
-        total_earned: referralReward,
-        total_redeemed: 0,
-        updated_at: getISTTimestamp()
-      };
-      db.wallets.push(referrerWallet);
-    } else {
-      prevBal = referrerWallet.available_points || 0;
-      referrerWallet.available_points = prevBal + referralReward;
-      referrerWallet.total_earned = (referrerWallet.total_earned || 0) + referralReward;
-      referrerWallet.updated_at = getISTTimestamp();
-    }
-
-    const referralTx = {
-      id: `tx_${Date.now() + 2}`,
-      user_id: referrerUser.id,
-      user_name: referrerUser.name,
-      type: 'Referral Reward',
-      points: referralReward,
-      balance_before: prevBal,
-      balance_after: prevBal + referralReward,
-      reference_id: `REF-${userId}`,
-      description: `Referral Reward: ${name} joined using your code ${referrerUser.referral_code || cleanRefCode} (+${referralReward} pts)`,
-      status: 'Completed',
-      created_at: getISTTimestamp()
-    };
-    db.wallet_transactions.unshift(referralTx);
-    await pgUpsertWallet(referrerWallet);
-    await pgInsertTransaction(referralTx);
-    if (supabase) {
-      try {
-        await supabase.from('wallets').upsert([referrerWallet], { onConflict: 'id' });
-        await supabase.from('wallet_transactions').upsert([referralTx], { onConflict: 'id' });
-      } catch (e) { console.warn('Referrer wallet update note:', e.message); }
-    }
-
     try {
       recordActivity({
         user_id: referrerUser.id,
         user_name: referrerUser.name,
         user_email: referrerUser.email,
         type: 'referral',
-        title: 'Referral Reward',
-        points: referralReward,
-        details: `${name} registered using referral code ${referrerUser.referral_code || cleanRefCode}. +${referralReward} pts credited.`
+        title: 'Referral Joined (Pending 1st Activity)',
+        points: 0,
+        status: 'pending',
+        details: `${name} joined with your code ${referrerUser.referral_code || cleanRefCode}. +${referralReward} pts unlocks automatically after their 1st Check-In, Spin, or Dice Roll.`
       });
     } catch (e) {}
   }
-  // ────────────────────────────────────────────────────────────────────────────
 
   // Direct atomic relational PostgreSQL commit (RDS-ready: guarantees zero missed registrations)
   await pgUpsertUser(newUser);
@@ -769,7 +749,7 @@ app.post('/api/v1/auth/register', async (req, res) => {
     userId,
     referredBy: newUser.referred_by,
     welcomeCredited: effectiveSignupBonus > 0,
-    referralCredited: eligibleForReferral
+    referralCredited: false
   });
 
   if (supabase) {
@@ -789,7 +769,7 @@ app.post('/api/v1/auth/register', async (req, res) => {
     createNotification(userId, '✨ Welcome to Perkfy!', `Welcome aboard, ${name}! +${effectiveSignupBonus} Welcome Points have been credited to your wallet.`, 'welcome').catch(() => {});
   }
   if (eligibleForReferral) {
-    createNotification(referrerUser.id, '🎉 Referral Bonus Earned!', `${name} joined using your code ${referrerUser.referral_code || cleanRefCode}! +${referralReward} Points credited to your wallet.`, 'referral').catch(() => {});
+    createNotification(referrerUser.id, '👋 Friend Joined With Your Code!', `${name} registered using your code ${referrerUser.referral_code || cleanRefCode}. +${referralReward} pts will credit as soon as they complete their 1st activity!`, 'referral').catch(() => {});
   }
 
   try {
@@ -881,6 +861,11 @@ app.post('/api/v1/auth/forgot-password', async (req, res) => {
 
     if (!user) {
       return res.status(404).json({ success: false, message: 'No registered account found with this email.' });
+    }
+
+    const rateCheck = checkOtpRateLimit(`reset_${cleanEmail}`, req.ip);
+    if (!rateCheck.ok) {
+      return res.status(429).json({ success: false, message: rateCheck.message });
     }
 
     const otp = generateOTP();
@@ -1587,10 +1572,11 @@ app.post('/api/v1/auth/complete-profile', authenticateToken, async (req, res) =>
     if (!mobile) {
       return res.status(400).json({ success: false, message: 'Mobile number is required' });
     }
-    const cleanMobile = normalizeMobile(mobile);
-    if (cleanMobile.length !== 10) {
-      return res.status(400).json({ success: false, message: 'Please enter a valid 10-digit mobile number' });
+    const mobileCheck = validateIndianMobile(mobile);
+    if (!mobileCheck.ok) {
+      return res.status(400).json({ success: false, message: mobileCheck.message });
     }
+    const cleanMobile = mobileCheck.cleanMobile;
 
     let db;
     try { db = await syncFromSupabase(); } catch (e) { db = readDb(); }
@@ -1618,58 +1604,11 @@ app.post('/api/v1/auth/complete-profile', authenticateToken, async (req, res) =>
       const referrer = db.users.find(u => u.referral_code && u.referral_code.toUpperCase() === cleanRef && u.id !== user.id);
       if (referrer && !priorIdentity.hasPriorAccount && canonicalizeEmail(referrer.email) !== userCanonEmail) {
         user.referred_by = referrer.id || referrer.referral_code;
+        await pgUpsertUser(user);
 
         const referralReward = (db.platform_settings?.referral_reward_points !== undefined)
           ? Math.max(0, parseInt(db.platform_settings.referral_reward_points, 10) || 0)
           : 100;
-
-        let referrerWallet = (db.wallets || []).find(w => w.user_id === referrer.id);
-        if (!referrerWallet) {
-          referrerWallet = {
-            id: `wal_${Date.now() + 1}`,
-            user_id: referrer.id,
-            user_email: referrer.email || undefined,
-            available_points: referralReward,
-            total_earned: referralReward,
-            total_redeemed: 0,
-            updated_at: getISTTimestamp()
-          };
-          if (!db.wallets) db.wallets = [];
-          db.wallets.push(referrerWallet);
-        } else {
-          const prevBal = referrerWallet.available_points || 0;
-          referrerWallet.available_points = prevBal + referralReward;
-          referrerWallet.total_earned = (referrerWallet.total_earned || 0) + referralReward;
-          referrerWallet.updated_at = getISTTimestamp();
-        }
-
-        const referralTx = {
-          id: `tx_${Date.now() + 2}`,
-          user_id: referrer.id,
-          user_name: referrer.name,
-          type: 'Referral Reward',
-          points: referralReward,
-          balance_before: (referrerWallet.available_points || 0) - referralReward,
-          balance_after: referrerWallet.available_points || 0,
-          reference_id: `REF-${user.id}`,
-          description: `Referral Reward: ${user.name || 'Friend'} joined using your code ${cleanRef} (+${referralReward} pts)`,
-          status: 'Completed',
-          created_at: getISTTimestamp()
-        };
-        if (!db.wallet_transactions) db.wallet_transactions = [];
-        db.wallet_transactions.unshift(referralTx);
-
-        // Direct atomic PostgreSQL commit for Google user profile/referral & referrer wallet
-        await pgUpsertUser(user);
-        await pgUpsertWallet(referrerWallet);
-        await pgInsertTransaction(referralTx);
-
-        if (supabase) {
-          try {
-            await supabase.from('wallets').upsert([referrerWallet], { onConflict: 'id' });
-            await supabase.from('wallet_transactions').upsert([referralTx], { onConflict: 'id' });
-          } catch (e) { console.warn('Referrer wallet update note:', e.message); }
-        }
 
         try {
           recordActivity({
@@ -1677,30 +1616,19 @@ app.post('/api/v1/auth/complete-profile', authenticateToken, async (req, res) =>
             user_name: referrer.name,
             user_email: referrer.email,
             type: 'referral',
-            title: 'Referral Reward',
-            points: referralReward,
-            details: `${user.name || 'Friend'} completed registration with your referral code. +${referralReward} pts credited.`
+            title: 'Referral Joined (Pending 1st Activity)',
+            points: 0,
+            status: 'pending',
+            details: `${user.name || 'Friend'} joined with your code. +${referralReward} pts unlocks automatically after their 1st activity.`
           });
         } catch (e) {}
 
-        try {
-          createNotification(
-            referrer.id,
-            '🎉 Referral Bonus Earned!',
-            `${user.name || 'A new friend'} joined Perkfy using your referral code! +${referralReward} points credited to your wallet.`,
-            'referral'
-          ).catch(() => {});
-
-          const referrerToken = (db.user_push_tokens && db.user_push_tokens[referrer.id]?.token) || referrer.push_token;
-          if (referrerToken) {
-            sendExpoPushNotification(
-              referrerToken,
-              '🎉 Referral Bonus Earned!',
-              `${user.name || 'A new friend'} joined Perkfy with your code! +${referralReward} points credited.`,
-              { screen: 'Wallet' }
-            );
-          }
-        } catch (e) {}
+        createNotification(
+          referrer.id,
+          '👋 Friend Joined With Your Code!',
+          `${user.name || 'A new friend'} registered with your referral code! +${referralReward} points will credit once they complete their 1st activity.`,
+          'referral'
+        ).catch(() => {});
       }
     }
 
@@ -1711,7 +1639,7 @@ app.post('/api/v1/auth/complete-profile', authenticateToken, async (req, res) =>
       userId: user.id,
       referredBy: user.referred_by || null,
       welcomeCredited: true,
-      referralCredited: Boolean(user.referred_by)
+      referralCredited: false
     });
 
     await writeDb(db);
@@ -4085,6 +4013,7 @@ app.get('/api/v1/admin/spin-wheel', authenticateAdmin, async (req, res) => {
     referral_reward_points: db.platform_settings?.referral_reward_points !== undefined ? db.platform_settings.referral_reward_points : 100,
     min_withdrawal_rupees: db.platform_settings?.min_withdrawal_rupees !== undefined ? db.platform_settings.min_withdrawal_rupees : 100,
     min_withdrawal_points: db.platform_settings?.min_withdrawal_points !== undefined ? db.platform_settings.min_withdrawal_points : (db.platform_settings?.min_withdrawal_rupees || 100) * (db.platform_settings?.points_to_rupee_ratio || 10),
+    ad_strategy: db.platform_settings?.ad_strategy || 'ADMOB_FIRST',
     platform_settings: db.platform_settings,
     today_spins_total: todaySpinsTotal
   });
@@ -4146,6 +4075,9 @@ app.put('/api/v1/admin/spin-wheel', authenticateAdmin, async (req, res) => {
       db.platform_settings.min_withdrawal_points = db.platform_settings.min_withdrawal_rupees * db.platform_settings.points_to_rupee_ratio;
     }
   }
+  if (req.body.ad_strategy !== undefined && ['ADMOB_FIRST', 'UNITY_FIRST', 'UNITY_ONLY', 'ADMOB_ONLY'].includes(req.body.ad_strategy)) {
+    db.platform_settings.ad_strategy = req.body.ad_strategy;
+  }
 
   // Update slices if provided
   if (Array.isArray(slices) && slices.length > 0) {
@@ -4186,7 +4118,8 @@ app.put('/api/v1/admin/spin-wheel', authenticateAdmin, async (req, res) => {
     signup_bonus_points: db.platform_settings.signup_bonus_points,
     referral_reward_points: db.platform_settings.referral_reward_points !== undefined ? db.platform_settings.referral_reward_points : 100,
     min_withdrawal_rupees: db.platform_settings.min_withdrawal_rupees !== undefined ? db.platform_settings.min_withdrawal_rupees : 100,
-    min_withdrawal_points: db.platform_settings.min_withdrawal_points !== undefined ? db.platform_settings.min_withdrawal_points : (db.platform_settings.min_withdrawal_rupees || 100) * (db.platform_settings.points_to_rupee_ratio || 10)
+    min_withdrawal_points: db.platform_settings.min_withdrawal_points !== undefined ? db.platform_settings.min_withdrawal_points : (db.platform_settings.min_withdrawal_rupees || 100) * (db.platform_settings.points_to_rupee_ratio || 10),
+    ad_strategy: db.platform_settings.ad_strategy || 'ADMOB_FIRST'
   });
 });
 
@@ -4259,6 +4192,7 @@ app.get('/api/v1/admin/settings', authenticateAdmin, (req, res) => {
     referral_reward_points: db.platform_settings?.referral_reward_points !== undefined ? db.platform_settings.referral_reward_points : 100,
     min_withdrawal_rupees: minWithdrawalRupees,
     min_withdrawal_points: minWithdrawalRupees * ratio,
+    ad_strategy: db.platform_settings?.ad_strategy || 'ADMOB_FIRST',
     admin_alert_emails: db.platform_settings?.admin_alert_emails || ['perkfy2026@gmail.com', 'chvs2026@gmail.com'],
     guide_video_url: db.platform_settings?.guide_video_url !== undefined ? db.platform_settings.guide_video_url : '',
     guide_video_title: db.platform_settings?.guide_video_title || 'How to Use Perkfy & Earn Rewards Daily',
@@ -4577,6 +4511,7 @@ app.post('/api/v1/spin/play', authenticateToken, async (req, res) => {
   }
   await pgInsertSpinHistory(spinRec);
   await pgSyncSpinConfigurations(db.spin_configurations);
+  triggerReferralUnlock(db, req.user).catch(() => {});
 
   recordActivity({
     user_id: req.user.id,
@@ -4890,6 +4825,7 @@ app.post('/api/v1/attendance/check-in', authenticateToken, async (req, res) => {
   await pgInsertAttendance(attRecord);
   await pgUpsertWallet(wallet);
   await pgInsertTransaction(tx);
+  triggerReferralUnlock(db, req.user).catch(() => {});
 
   recordActivity({
     user_id: req.user.id,
@@ -5166,6 +5102,7 @@ app.post('/api/v1/ads/verify', authenticateToken, async (req, res) => {
   await pgUpsertWallet(wallet);
   await pgInsertTransaction(adTx);
   if (db.ad_completions.length > 500) db.ad_completions.length = 500;
+  triggerReferralUnlock(db, req.user).catch(() => {});
 
   recordActivity({
     user_id: req.user.id,
@@ -5364,6 +5301,7 @@ app.post('/api/v1/dice/roll', authenticateToken, async (req, res) => {
     if (diceTx) await pgInsertTransaction(diceTx);
   }
   if (db.dice_rolls.length > 500) db.dice_rolls.length = 500;
+  triggerReferralUnlock(db, req.user).catch(() => {});
 
   if (rewardPoints > 0) {
     createNotification(req.user.id, '🎲 Lucky Dice Win!', `You rolled a ${winningFace.face} and won +${rewardPoints} Points!`, 'dice').catch(() => {});
@@ -5772,6 +5710,7 @@ app.post('/api/v1/mystery-box/open', authenticateToken, async (req, res) => {
     await pgUpsertWallet(wallet);
     if (mbTx) await pgInsertTransaction(mbTx);
   }
+  triggerReferralUnlock(db, req.user).catch(() => {});
 
   // Activity & Notification
   recordActivity({
