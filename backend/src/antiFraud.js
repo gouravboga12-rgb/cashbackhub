@@ -292,9 +292,11 @@ async function recordSignupIdentity(pg, {
   }
 }
 
+const REQUIRED_REFERRAL_ACTIVITIES = 5;
+
 /**
  * Atomically unlocks and credits the referrer's pending bonus ONLY when the
- * referred user completes their first real verified activity (check-in/spin/dice/ad/mystery-box).
+ * referred user completes at least 5 real verified activities (check-in/spin/dice/ad/mystery-box).
  */
 async function unlockPendingReferralReward(pg, db, actorUser, deps) {
   if (!pg || !pg.query || !actorUser?.id) return false;
@@ -309,6 +311,30 @@ async function unlockPendingReferralReward(pg, db, actorUser, deps) {
   } = deps;
 
   try {
+    // Fast check: skip counting activity tables if no pending referral exists for this user
+    const pendingRes = await pg.query(
+      `SELECT referred_by
+       FROM signup_identity_ledger
+       WHERE first_user_id = $1
+         AND COALESCE(referred_by, '') != ''
+         AND COALESCE(referral_credited, false) = false
+       LIMIT 1`,
+      [actorUser.id]
+    );
+    if (!pendingRes.rows || pendingRes.rows.length === 0) return false;
+
+    const countRes = await pg.query(
+      `SELECT
+        (SELECT COUNT(*)::int FROM attendance WHERE user_id = $1) +
+        (SELECT COUNT(*)::int FROM spin_history WHERE user_id = $1) +
+        (SELECT COUNT(*)::int FROM ad_completions WHERE user_id = $1) +
+        (SELECT COUNT(*)::int FROM dice_rolls WHERE user_id = $1) +
+        (SELECT COUNT(*)::int FROM mystery_box_claims WHERE user_id = $1) AS total_activities`,
+      [actorUser.id]
+    );
+    const totalActivities = Number(countRes.rows?.[0]?.total_activities || 0);
+    if (totalActivities < REQUIRED_REFERRAL_ACTIVITIES) return false;
+
     const claimRes = await pg.query(
       `UPDATE signup_identity_ledger
        SET referral_credited = true, updated_at = NOW()
@@ -378,7 +404,7 @@ async function unlockPendingReferralReward(pg, db, actorUser, deps) {
       balance_before: prevBal,
       balance_after: referrerWallet.available_points,
       reference_id: refKey,
-      description: `Referral Reward: ${actorUser.name || 'Friend'} completed first activity (+${referralReward} pts)`,
+      description: `Referral Reward: ${actorUser.name || 'Friend'} completed ${REQUIRED_REFERRAL_ACTIVITIES} activities (+${referralReward} pts)`,
       status: 'Completed',
       created_at: nowTs
     };
@@ -396,14 +422,14 @@ async function unlockPendingReferralReward(pg, db, actorUser, deps) {
         type: 'referral',
         title: 'Referral Reward Unlocked',
         points: referralReward,
-        details: `${actorUser.name || 'Friend'} joined with your code and completed their first activity. +${referralReward} pts credited.`
+        details: `${actorUser.name || 'Friend'} joined with your code and completed ${REQUIRED_REFERRAL_ACTIVITIES} activities. +${referralReward} pts credited.`
       });
     } catch (e) {}
 
     createNotification(
       referrer.id,
       '🎉 Referral Bonus Unlocked!',
-      `${actorUser.name || 'Your friend'} verified their account by completing an activity! +${referralReward} Points credited to your wallet.`,
+      `${actorUser.name || 'Your friend'} verified their account by completing ${REQUIRED_REFERRAL_ACTIVITIES} activities! +${referralReward} Points credited to your wallet.`,
       'referral'
     ).catch(() => {});
 
@@ -413,7 +439,7 @@ async function unlockPendingReferralReward(pg, db, actorUser, deps) {
         sendExpoPushNotification(
           token,
           '🎉 Referral Bonus Unlocked!',
-          `${actorUser.name || 'Your friend'} completed their first activity! +${referralReward} Points credited.`,
+          `${actorUser.name || 'Your friend'} completed ${REQUIRED_REFERRAL_ACTIVITIES} activities! +${referralReward} Points credited.`,
           { screen: 'Wallet', type: 'referral' }
         ).catch(() => {});
       }
@@ -487,6 +513,7 @@ async function markIdentityDeleted(pg, {
 
 module.exports = {
   TRUSTED_EMAIL_DOMAINS,
+  REQUIRED_REFERRAL_ACTIVITIES,
   canonicalizeEmail,
   validateSignupEmail,
   validateIndianMobile,

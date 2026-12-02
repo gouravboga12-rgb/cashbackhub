@@ -722,7 +722,7 @@ app.post('/api/v1/auth/register', async (req, res) => {
   db.users.unshift(newUser);
   db.wallets.unshift(newWallet);
 
-  // Activity-gated Referral Reward: held in signup_identity_ledger until the friend completes 1 verified action
+  // Activity-gated Referral Reward: held in signup_identity_ledger until the friend completes 5 verified activities
   if (eligibleForReferral) {
     try {
       recordActivity({
@@ -730,10 +730,10 @@ app.post('/api/v1/auth/register', async (req, res) => {
         user_name: referrerUser.name,
         user_email: referrerUser.email,
         type: 'referral',
-        title: 'Referral Joined (Pending 1st Activity)',
+        title: 'Referral Joined (Pending 5 Activities)',
         points: 0,
         status: 'pending',
-        details: `${name} joined with your code ${referrerUser.referral_code || cleanRefCode}. +${referralReward} pts unlocks automatically after their 1st Check-In, Spin, or Dice Roll.`
+        details: `${name} joined with your code ${referrerUser.referral_code || cleanRefCode}. +${referralReward} pts unlocks automatically once they complete 5 activities.`
       });
     } catch (e) {}
   }
@@ -769,7 +769,7 @@ app.post('/api/v1/auth/register', async (req, res) => {
     createNotification(userId, '✨ Welcome to Perkfy!', `Welcome aboard, ${name}! +${effectiveSignupBonus} Welcome Points have been credited to your wallet.`, 'welcome').catch(() => {});
   }
   if (eligibleForReferral) {
-    createNotification(referrerUser.id, '👋 Friend Joined With Your Code!', `${name} registered using your code ${referrerUser.referral_code || cleanRefCode}. +${referralReward} pts will credit as soon as they complete their 1st activity!`, 'referral').catch(() => {});
+    createNotification(referrerUser.id, '👋 Friend Joined With Your Code!', `${name} registered using your code ${referrerUser.referral_code || cleanRefCode}. +${referralReward} pts will credit once they complete 5 activities!`, 'referral').catch(() => {});
   }
 
   try {
@@ -1616,17 +1616,17 @@ app.post('/api/v1/auth/complete-profile', authenticateToken, async (req, res) =>
             user_name: referrer.name,
             user_email: referrer.email,
             type: 'referral',
-            title: 'Referral Joined (Pending 1st Activity)',
+            title: 'Referral Joined (Pending 5 Activities)',
             points: 0,
             status: 'pending',
-            details: `${user.name || 'Friend'} joined with your code. +${referralReward} pts unlocks automatically after their 1st activity.`
+            details: `${user.name || 'Friend'} joined with your code. +${referralReward} pts unlocks automatically once they complete 5 activities.`
           });
         } catch (e) {}
 
         createNotification(
           referrer.id,
           '👋 Friend Joined With Your Code!',
-          `${user.name || 'A new friend'} registered with your referral code! +${referralReward} points will credit once they complete their 1st activity.`,
+          `${user.name || 'A new friend'} registered with your referral code! +${referralReward} points will credit once they complete 5 activities.`,
           'referral'
         ).catch(() => {});
       }
