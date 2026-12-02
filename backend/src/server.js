@@ -4212,6 +4212,10 @@ app.get('/api/v1/platform-settings', (req, res) => {
       min_withdrawal_points: minWithdrawalPoints,
       currency: ps.currency || 'INR',
       ad_strategy: ps.ad_strategy || 'ADMOB_FIRST',
+      unity_game_id: ps.unity_game_id || '800454462',
+      unity_rewarded_id: ps.unity_rewarded_id || 'Rewarded_Android',
+      unity_interstitial_id: ps.unity_interstitial_id || 'Interstitial_Android',
+      unity_banner_id: ps.unity_banner_id || 'Banner_Android',
       guide_video_url: ps.guide_video_url !== undefined ? ps.guide_video_url : '',
       guide_video_title: ps.guide_video_title || 'How to Use Perkfy & Earn Rewards Daily',
       guide_video_description: ps.guide_video_description || 'Watch this video to learn how to use the app correctly, play games, and earn real rewards!',
@@ -4355,6 +4359,15 @@ app.put('/api/v1/admin/settings', authenticateAdmin, async (req, res) => {
   if (guidelines_text !== undefined) db.platform_settings.guidelines_text = String(guidelines_text).trim();
   if (req.body.ad_strategy !== undefined && ['ADMOB_FIRST', 'UNITY_FIRST', 'UNITY_ONLY', 'ADMOB_ONLY'].includes(req.body.ad_strategy)) {
     db.platform_settings.ad_strategy = req.body.ad_strategy;
+  }
+  if (req.body.unity_game_id !== undefined && String(req.body.unity_game_id).trim()) {
+    db.platform_settings.unity_game_id = String(req.body.unity_game_id).trim();
+  }
+  if (req.body.unity_rewarded_id !== undefined && String(req.body.unity_rewarded_id).trim()) {
+    db.platform_settings.unity_rewarded_id = String(req.body.unity_rewarded_id).trim();
+  }
+  if (req.body.unity_interstitial_id !== undefined && String(req.body.unity_interstitial_id).trim()) {
+    db.platform_settings.unity_interstitial_id = String(req.body.unity_interstitial_id).trim();
   }
 
   const { admin_alert_emails } = req.body;

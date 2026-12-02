@@ -20,22 +20,22 @@ const PRODUCTION_IDS = {
   BANNER: 'ca-app-pub-6123762634210917/4200009503',
 };
 
-// Registered Standalone Production Unity Ads Credentials for Perkfy
+// Registered Standalone Production Unity Ads Credentials (Direct Waterfall Placements)
 export const UNITY_ADS_CONFIG = {
   GAME_ID: '800454462',
-  REWARDED: 'BP_Rewarded_Android',
-  INTERSTITIAL: 'BP_Interstitial_Android',
-  BANNER: 'BP_Banner_Android',
-  TEST_MODE: false, // Production live ads
+  REWARDED: 'Rewarded_Android',
+  INTERSTITIAL: 'Interstitial_Android',
+  BANNER: 'Banner_Android',
+  TEST_MODE: false,
 };
 
 // Set to false to use real production AdMob IDs
 export const USE_TEST_ADS = false;
 
 // Ad Provider Strategy:
-// 'ADMOB_FIRST': Daily per-format one-way switch (AdMob -> Unity on fail/cap, resets next IST day)
+// 'ADMOB_FIRST': Per-user, per-attempt AdMob -> Unity Ads fallback (with 3-min temporary AdMob cooldown on failure)
 // 'UNITY_FIRST': Requests Unity Ads first (with instant AdMob fallback)
-// 'UNITY_ONLY': 100% Unity Ads (if AdMob account is ever suspended or disabled)
+// 'UNITY_ONLY': 100% Unity Ads
 // 'ADMOB_ONLY': 100% Google AdMob
 export type AdProviderStrategy = 'ADMOB_FIRST' | 'UNITY_FIRST' | 'UNITY_ONLY' | 'ADMOB_ONLY';
 export let CURRENT_AD_STRATEGY: AdProviderStrategy = 'ADMOB_FIRST';
@@ -52,9 +52,16 @@ interface DailyAdProviderState {
 const DAILY_AD_STATE_KEY = 'perkfy_daily_ad_provider_state';
 let cachedDailyAdState: DailyAdProviderState | null = null;
 
-const ADMOB_REWARDED_LOAD_TIMEOUT_MS = 4500;
-const ADMOB_INTERSTITIAL_LOAD_TIMEOUT_MS = 4000;
-const UNITY_LOAD_TIMEOUT_MS = 8000;
+// Mobile-friendly timeouts + short 3-minute per-format AdMob retry cooldown (per device only)
+const ADMOB_REWARDED_LOAD_TIMEOUT_MS = 9000;
+const ADMOB_INTERSTITIAL_LOAD_TIMEOUT_MS = 7000;
+const UNITY_LOAD_TIMEOUT_MS = 8500;
+const ADMOB_TEMP_COOLDOWN_MS = 3 * 60 * 1000;
+
+const admobLastFailedAt: Record<AdFormatKey, number> = {
+  rewarded: 0,
+  interstitial: 0,
+};
 
 /**
  * Returns the current date string in Asia/Kolkata (IST) as YYYY-MM-DD.
@@ -72,42 +79,18 @@ function createFreshDailyState(date: string): DailyAdProviderState {
   };
 }
 
-/**
- * Loads per-format daily AdMob exhaustion state, automatically resetting at IST midnight.
- */
 export async function loadDailyAdProviderState(
   nowMs: number = Date.now()
 ): Promise<DailyAdProviderState> {
   const today = getTodayISTDateString(nowMs);
-
   if (cachedDailyAdState && cachedDailyAdState.date === today) {
     return cachedDailyAdState;
   }
-
-  try {
-    const raw = await AsyncStorage.getItem(DAILY_AD_STATE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && parsed.date === today) {
-        cachedDailyAdState = {
-          date: today,
-          rewardedAdmobExhausted: Boolean(parsed.rewardedAdmobExhausted),
-          interstitialAdmobExhausted: Boolean(parsed.interstitialAdmobExhausted),
-        };
-        return cachedDailyAdState;
-      }
-    }
-  } catch (err) {
-    console.warn('[AdService] Failed reading daily ad state:', err);
-  }
-
   const fresh = createFreshDailyState(today);
   cachedDailyAdState = fresh;
   try {
     await AsyncStorage.setItem(DAILY_AD_STATE_KEY, JSON.stringify(fresh));
-  } catch (err) {
-    console.warn('[AdService] Failed saving reset daily ad state:', err);
-  }
+  } catch {}
   return fresh;
 }
 
@@ -115,39 +98,33 @@ export async function isAdmobExhaustedToday(
   format: AdFormatKey,
   nowMs: number = Date.now()
 ): Promise<boolean> {
-  const state = await loadDailyAdProviderState(nowMs);
-  return format === 'rewarded'
-    ? state.rewardedAdmobExhausted
-    : state.interstitialAdmobExhausted;
+  const lastFail = admobLastFailedAt[format];
+  return lastFail > 0 && (nowMs - lastFail) < ADMOB_TEMP_COOLDOWN_MS;
 }
 
 export async function markAdmobExhaustedToday(
   format: AdFormatKey,
   nowMs: number = Date.now()
 ): Promise<void> {
-  const state = await loadDailyAdProviderState(nowMs);
-  if (format === 'rewarded') {
-    state.rewardedAdmobExhausted = true;
-  } else {
-    state.interstitialAdmobExhausted = true;
-  }
-  cachedDailyAdState = state;
-  try {
-    await AsyncStorage.setItem(DAILY_AD_STATE_KEY, JSON.stringify(state));
-  } catch (err) {
-    console.warn('[AdService] Failed persisting daily ad switch:', err);
-  }
-  console.log(`[AdService] ${format} switched to Unity Ads for the rest of ${state.date}.`);
+  admobLastFailedAt[format] = nowMs;
+  console.log(`[AdService] AdMob ${format} temporarily paused for 3 mins on this device; routing to Unity Ads.`);
+}
+
+export function clearAdmobCooldown(format: AdFormatKey): void {
+  admobLastFailedAt[format] = 0;
 }
 
 export function resetDailyAdStateCacheForTests(): void {
   cachedDailyAdState = null;
+  admobLastFailedAt.rewarded = 0;
+  admobLastFailedAt.interstitial = 0;
 }
 
 export async function syncAdStrategyFromBackend(): Promise<void> {
   try {
-    const res = await api.get('/platform-settings');
-    const remoteStrategy = res.data?.platform_settings?.ad_strategy;
+    const res = await withTimeout(api.get('/platform-settings'), 2500, 'Backend settings sync');
+    const ps = res.data?.platform_settings;
+    const remoteStrategy = ps?.ad_strategy;
     if (
       remoteStrategy === 'ADMOB_FIRST' ||
       remoteStrategy === 'UNITY_FIRST' ||
@@ -156,6 +133,24 @@ export async function syncAdStrategyFromBackend(): Promise<void> {
     ) {
       CURRENT_AD_STRATEGY = remoteStrategy;
       console.log('[AdService] Remote ad strategy synced from backend:', CURRENT_AD_STRATEGY);
+    }
+
+    if (ps?.unity_game_id && String(ps.unity_game_id).trim()) {
+      const nextGameId = String(ps.unity_game_id).trim();
+      if (nextGameId !== UNITY_ADS_CONFIG.GAME_ID) {
+        UNITY_ADS_CONFIG.GAME_ID = nextGameId;
+        isUnityInitialized = false;
+        unityInitPromise = null;
+      }
+    }
+    if (ps?.unity_rewarded_id && String(ps.unity_rewarded_id).trim()) {
+      UNITY_ADS_CONFIG.REWARDED = String(ps.unity_rewarded_id).trim();
+    }
+    if (ps?.unity_interstitial_id && String(ps.unity_interstitial_id).trim()) {
+      UNITY_ADS_CONFIG.INTERSTITIAL = String(ps.unity_interstitial_id).trim();
+    }
+    if (ps?.unity_banner_id && String(ps.unity_banner_id).trim()) {
+      UNITY_ADS_CONFIG.BANNER = String(ps.unity_banner_id).trim();
     }
   } catch (err) {
     console.log('[AdService] Using default ad strategy:', CURRENT_AD_STRATEGY);
@@ -174,12 +169,14 @@ let unityAdsModule: any = null;
 let isAdMobInitialized = false;
 let isUnityInitialized = false;
 let unityInitPromise: Promise<boolean> | null = null;
+let preloadedRewardedAd: any = null;
+let isRewardedPreloading = false;
 
 // Global state trackers for collision prevention and session management
 let isAnyAdActive = false;
 let hasShownSessionLoginAd = false;
 let lastAdTimestamp = 0;
-const AD_COOLDOWN_MS = 5000; // 5 seconds cooldown after an ad actually displays
+const AD_COOLDOWN_MS = 5000;
 
 export function isAnyAdShowing(): boolean {
   return isAnyAdActive;
@@ -243,6 +240,47 @@ function getUnityAdsModule() {
 }
 
 /**
+ * Preload the next AdMob Rewarded Ad in background so button taps open instantly.
+ */
+export function preloadRewardedAd(): void {
+  const mod = getMobileAdsModule();
+  if (!mod || !mod.RewardedAd || !mod.RewardedAdEventType) return;
+  if (isRewardedPreloading || (preloadedRewardedAd && preloadedRewardedAd.loaded)) return;
+
+  isRewardedPreloading = true;
+  const { RewardedAd, RewardedAdEventType, AdEventType } = mod;
+
+  try {
+    const ad = RewardedAd.createForAdRequest(AD_UNIT_IDS.REWARDED, {
+      requestNonPersonalizedAdsOnly: true,
+    });
+
+    const unsubLoaded = ad.addAdEventListener(RewardedAdEventType.LOADED, () => {
+      isRewardedPreloading = false;
+      preloadedRewardedAd = ad;
+      admobLastFailedAt.rewarded = 0;
+      try { unsubLoaded(); } catch {}
+      try { unsubError(); } catch {}
+      console.log('[AdMob] Preloaded next rewarded ad');
+    });
+
+    const unsubError = ad.addAdEventListener(
+      (RewardedAdEventType as any).ERROR || AdEventType?.ERROR || 'error',
+      () => {
+        isRewardedPreloading = false;
+        if (preloadedRewardedAd === ad) preloadedRewardedAd = null;
+        try { unsubLoaded(); } catch {}
+        try { unsubError(); } catch {}
+      }
+    );
+
+    ad.load();
+  } catch (e) {
+    isRewardedPreloading = false;
+  }
+}
+
+/**
  * Initialize Google Mobile Ads SDK
  */
 export async function initAdMobService(): Promise<void> {
@@ -255,6 +293,7 @@ export async function initAdMobService(): Promise<void> {
     await mobileAds().initialize();
     isAdMobInitialized = true;
     console.log('[AdMob] Google Mobile Ads initialized successfully (Test Mode:', USE_TEST_ADS, ')');
+    preloadRewardedAd();
   } catch (err) {
     console.warn('[AdMob] Initialization warning:', err);
   }
@@ -280,7 +319,10 @@ export async function initUnityAds(): Promise<boolean> {
       isUnityInitialized = true;
       console.log(
         '[UnityAds] Standalone Unity Ads initialized successfully with Game ID:',
-        UNITY_ADS_CONFIG.GAME_ID
+        UNITY_ADS_CONFIG.GAME_ID,
+        'Placements:',
+        UNITY_ADS_CONFIG.REWARDED,
+        UNITY_ADS_CONFIG.INTERSTITIAL
       );
       return true;
     } catch (err) {
@@ -294,12 +336,12 @@ export async function initUnityAds(): Promise<boolean> {
 }
 
 /**
- * Initialize all ad services in parallel, sync backend strategy, and load today's provider state
+ * Sync remote ad config first, then initialize AdMob + Unity Ads in parallel.
  */
 export async function initAdService(): Promise<void> {
+  await syncAdStrategyFromBackend();
   await Promise.allSettled([
     loadDailyAdProviderState(),
-    syncAdStrategyFromBackend(),
     initAdMobService(),
     initUnityAds(),
   ]);
@@ -344,7 +386,7 @@ async function executeUnityRewardedAd(): Promise<AdAttemptResult> {
 }
 
 /**
- * Internal: Execute an AdMob Rewarded Ad
+ * Internal: Execute an AdMob Rewarded Ad (consumes preloaded ad first if ready)
  */
 function executeAdMobRewardedAd(): Promise<AdAttemptResult> {
   const mod = getMobileAdsModule();
@@ -389,27 +431,23 @@ function executeAdMobRewardedAd(): Promise<AdAttemptResult> {
       isAnyAdActive = false;
       if (didLoad) {
         lastAdTimestamp = Date.now();
+        clearAdmobCooldown('rewarded');
       }
+      setTimeout(() => preloadRewardedAd(), 500);
       resolve(outcome);
     };
 
     try {
-      const rewarded = RewardedAd.createForAdRequest(adUnitId, {
-        requestNonPersonalizedAdsOnly: true,
-      });
-
-      unsubscribeLoaded = rewarded.addAdEventListener(RewardedAdEventType.LOADED, () => {
+      const usePreloaded = preloadedRewardedAd && preloadedRewardedAd.loaded;
+      const rewarded = usePreloaded
+        ? preloadedRewardedAd
+        : RewardedAd.createForAdRequest(adUnitId, {
+            requestNonPersonalizedAdsOnly: true,
+          });
+      if (usePreloaded) {
+        preloadedRewardedAd = null;
         didLoad = true;
-        if (loadTimer) {
-          clearTimeout(loadTimer);
-          loadTimer = null;
-        }
-        isAnyAdActive = true;
-        rewarded.show().catch((err: any) => {
-          console.warn('[AdMob] Error showing rewarded ad:', err);
-          finish('load_failed');
-        });
-      });
+      }
 
       unsubscribeEarned = rewarded.addAdEventListener(RewardedAdEventType.EARNED_REWARD, () => {
         hasEarned = true;
@@ -430,6 +468,29 @@ function executeAdMobRewardedAd(): Promise<AdAttemptResult> {
         }
       );
 
+      if (usePreloaded) {
+        isAnyAdActive = true;
+        rewarded.show().catch((err: any) => {
+          console.warn('[AdMob] Error showing preloaded rewarded ad:', err);
+          didLoad = false;
+          finish('load_failed');
+        });
+        return;
+      }
+
+      unsubscribeLoaded = rewarded.addAdEventListener(RewardedAdEventType.LOADED, () => {
+        didLoad = true;
+        if (loadTimer) {
+          clearTimeout(loadTimer);
+          loadTimer = null;
+        }
+        isAnyAdActive = true;
+        rewarded.show().catch((err: any) => {
+          console.warn('[AdMob] Error showing rewarded ad:', err);
+          finish('load_failed');
+        });
+      });
+
       loadTimer = setTimeout(() => {
         if (!didLoad && !isFinished) {
           console.log('[AdMob] Rewarded ad load timeout or no fill from Google.');
@@ -446,11 +507,12 @@ function executeAdMobRewardedAd(): Promise<AdAttemptResult> {
 }
 
 /**
- * Shared Per-Format Daily One-Way Switcher:
+ * Per-User, Per-Attempt Provider Switcher:
  * - ADMOB_FIRST (default):
- *   Uses AdMob for this format until it returns 'load_failed' (cap/limit/no-fill),
- *   then locks ONLY that format to Unity Ads for the rest of the current IST date.
- *   Automatically resets to AdMob at 00:00 IST next day.
+ *   Tries AdMob first. If AdMob fails on that tap, marks a short 3-minute cooldown
+ *   on THIS device ONLY and immediately serves Unity Ads on the same tap.
+ *   During the 3-minute cooldown, tries Unity Ads first; if Unity fails, retries AdMob.
+ *   Never locks AdMob out for 24 hours and never affects other users.
  */
 export async function runWithDailyProviderSwitch(
   format: AdFormatKey,
@@ -479,17 +541,22 @@ export async function runWithDailyProviderSwitch(
     return unityResult;
   }
 
-  // ADMOB_FIRST: Strict per-format daily one-way switch
-  const admobLockedOutToday = await isAdmobExhaustedToday(format, nowMs);
-  if (admobLockedOutToday) {
-    console.log(`[AdService] AdMob already exhausted today for ${format}. Routing directly to Unity Ads...`);
-    return runUnity();
+  // ADMOB_FIRST: Short 3-min per-device cooldown instead of all-day lockout
+  const inTempCooldown = await isAdmobExhaustedToday(format, nowMs);
+  if (inTempCooldown) {
+    console.log(`[AdService] AdMob in 3m cooldown for ${format}. Trying Unity Ads first...`);
+    const unityResult = await runUnity();
+    if (unityResult !== 'load_failed') {
+      return unityResult;
+    }
+    console.log(`[AdService] Unity failed during cooldown (${format}). Retrying AdMob...`);
+    return runAdMob();
   }
 
   console.log(`[AdService] Attempting Google AdMob (${format})...`);
   const admobResult = await runAdMob();
   if (admobResult === 'load_failed') {
-    console.log(`[AdService] Google AdMob ${format} failed/exhausted. Switching ${format} to Unity Ads for today...`);
+    console.log(`[AdService] Google AdMob ${format} failed/no-fill. Switching ${format} to Unity Ads immediately...`);
     await markAdmobExhaustedToday(format, nowMs);
     return runUnity();
   }
@@ -498,7 +565,7 @@ export async function runWithDailyProviderSwitch(
 }
 
 /**
- * Show a Rewarded Ad (Dual-Engine: Per-format daily AdMob -> Unity switch)
+ * Show a Rewarded Ad (Dual-Engine: Per-user, per-attempt AdMob <-> Unity switch)
  * Strictly guarantees: No Ad Completed = No Points.
  */
 export async function showRewardedAd(options?: {
@@ -625,6 +692,7 @@ function executeAdMobInterstitialAd(): Promise<AdAttemptResult> {
       isAnyAdActive = false;
       if (didLoad) {
         lastAdTimestamp = Date.now();
+        clearAdmobCooldown('interstitial');
       }
       resolve(outcome);
     };
@@ -672,7 +740,6 @@ function executeAdMobInterstitialAd(): Promise<AdAttemptResult> {
 
 /**
  * Show an Interstitial Ad (for Daily Attendance)
- * Uses independent per-format daily AdMob -> Unity switch.
  */
 export async function showInterstitialAd(options?: {
   onClosed?: () => void;
