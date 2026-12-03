@@ -4997,6 +4997,33 @@ app.post('/api/v1/social-connect/claim', authenticateToken, async (req, res) => 
   });
 });
 
+const recentAdClientErrors = [];
+
+app.post('/api/v1/ads/client-error', (req, res) => {
+  const { provider, format, strategy, error_code, error_message, brand, model, os_version, app_version } = req.body || {};
+  const entry = {
+    provider: String(provider || 'unknown').slice(0, 20),
+    format: String(format || 'rewarded').slice(0, 20),
+    strategy: String(strategy || 'unknown').slice(0, 20),
+    error_code: String(error_code || 'unknown').slice(0, 80),
+    error_message: String(error_message || '').slice(0, 200),
+    brand: String(brand || 'unknown').slice(0, 40),
+    model: String(model || 'unknown').slice(0, 60),
+    os_version: String(os_version || 'unknown').slice(0, 30),
+    app_version: String(app_version || 'unknown').slice(0, 20),
+    ip: req.ip || '',
+    at: getISTTimestamp()
+  };
+  recentAdClientErrors.unshift(entry);
+  if (recentAdClientErrors.length > 100) recentAdClientErrors.length = 100;
+  console.warn(`[AD_CLIENT_ERROR] ${entry.brand} ${entry.model} (Android ${entry.os_version}) v${entry.app_version} | ${entry.provider}/${entry.format} [${entry.strategy}] -> ${entry.error_code}: ${entry.error_message}`);
+  res.json({ success: true });
+});
+
+app.get('/api/v1/admin/ad-errors', authenticateAdmin, (req, res) => {
+  res.json({ success: true, count: recentAdClientErrors.length, errors: recentAdClientErrors });
+});
+
 app.get('/api/v1/ads', authenticateToken, async (req, res) => {
   const db = readDb();
   const todayStr = getISTDateString();
