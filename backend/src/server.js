@@ -4013,7 +4013,7 @@ app.get('/api/v1/admin/spin-wheel', authenticateAdmin, async (req, res) => {
     referral_reward_points: db.platform_settings?.referral_reward_points !== undefined ? db.platform_settings.referral_reward_points : 100,
     min_withdrawal_rupees: db.platform_settings?.min_withdrawal_rupees !== undefined ? db.platform_settings.min_withdrawal_rupees : 100,
     min_withdrawal_points: db.platform_settings?.min_withdrawal_points !== undefined ? db.platform_settings.min_withdrawal_points : (db.platform_settings?.min_withdrawal_rupees || 100) * (db.platform_settings?.points_to_rupee_ratio || 10),
-    ad_strategy: db.platform_settings?.ad_strategy || 'ADMOB_FIRST',
+    ad_strategy: db.platform_settings?.ad_strategy || 'ADMOB_ONLY',
     platform_settings: db.platform_settings,
     today_spins_total: todaySpinsTotal
   });
@@ -4119,7 +4119,7 @@ app.put('/api/v1/admin/spin-wheel', authenticateAdmin, async (req, res) => {
     referral_reward_points: db.platform_settings.referral_reward_points !== undefined ? db.platform_settings.referral_reward_points : 100,
     min_withdrawal_rupees: db.platform_settings.min_withdrawal_rupees !== undefined ? db.platform_settings.min_withdrawal_rupees : 100,
     min_withdrawal_points: db.platform_settings.min_withdrawal_points !== undefined ? db.platform_settings.min_withdrawal_points : (db.platform_settings.min_withdrawal_rupees || 100) * (db.platform_settings.points_to_rupee_ratio || 10),
-    ad_strategy: db.platform_settings.ad_strategy || 'ADMOB_FIRST'
+    ad_strategy: db.platform_settings.ad_strategy || 'ADMOB_ONLY'
   });
 });
 
@@ -4144,7 +4144,7 @@ app.get('/api/v1/platform-settings', (req, res) => {
       min_withdrawal_rupees: minWithdrawalRupees,
       min_withdrawal_points: minWithdrawalPoints,
       currency: ps.currency || 'INR',
-      ad_strategy: ps.ad_strategy || 'ADMOB_FIRST',
+      ad_strategy: ps.ad_strategy || 'ADMOB_ONLY',
       unity_game_id: ps.unity_game_id || '800454462',
       unity_rewarded_id: ps.unity_rewarded_id || 'Rewarded_Android',
       unity_interstitial_id: ps.unity_interstitial_id || 'Interstitial_Android',
@@ -4192,7 +4192,7 @@ app.get('/api/v1/admin/settings', authenticateAdmin, (req, res) => {
     referral_reward_points: db.platform_settings?.referral_reward_points !== undefined ? db.platform_settings.referral_reward_points : 100,
     min_withdrawal_rupees: minWithdrawalRupees,
     min_withdrawal_points: minWithdrawalRupees * ratio,
-    ad_strategy: db.platform_settings?.ad_strategy || 'ADMOB_FIRST',
+    ad_strategy: db.platform_settings?.ad_strategy || 'ADMOB_ONLY',
     admin_alert_emails: db.platform_settings?.admin_alert_emails || ['perkfy2026@gmail.com', 'chvs2026@gmail.com'],
     guide_video_url: db.platform_settings?.guide_video_url !== undefined ? db.platform_settings.guide_video_url : '',
     guide_video_title: db.platform_settings?.guide_video_title || 'How to Use Perkfy & Earn Rewards Daily',
@@ -4321,13 +4321,14 @@ app.put('/api/v1/admin/settings', authenticateAdmin, async (req, res) => {
     req.user,
     'UPDATE_PLATFORM_SETTINGS',
     'Platform Limits',
-    `Configured daily limits: ${db.platform_settings.daily_spin_limit} spins/day, ${db.platform_settings.daily_ad_limit} ads/day, attendance reward ${db.platform_settings.attendance_reward_points} pts, conversion ratio ${db.platform_settings.points_to_rupee_ratio} pts/₹, signup bonus ${db.platform_settings.signup_bonus_points} pts, admin alert emails: ${(db.platform_settings.admin_alert_emails || []).join(', ')}`
+    `Configured ad_strategy: ${db.platform_settings.ad_strategy || 'ADMOB_ONLY'}, daily limits: ${db.platform_settings.daily_spin_limit} spins/day, ${db.platform_settings.daily_ad_limit} ads/day, attendance reward ${db.platform_settings.attendance_reward_points} pts, conversion ratio ${db.platform_settings.points_to_rupee_ratio} pts/₹, signup bonus ${db.platform_settings.signup_bonus_points} pts, admin alert emails: ${(db.platform_settings.admin_alert_emails || []).join(', ')}`
   );
 
   res.json({
     success: true,
     message: 'Platform settings and limits updated successfully',
     platform_settings: db.platform_settings,
+    ad_strategy: db.platform_settings.ad_strategy || 'ADMOB_ONLY',
     daily_spin_limit_per_user: db.platform_settings.daily_spin_limit,
     daily_ad_limit: db.platform_settings.daily_ad_limit,
     cost_per_spin: db.platform_settings.cost_per_spin,

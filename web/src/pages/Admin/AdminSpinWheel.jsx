@@ -37,7 +37,7 @@ export default function AdminSpinWheel() {
   const [savingRatio, setSavingRatio] = useState(false);
   const [savingReferral, setSavingReferral] = useState(false);
   const [savingWithdrawalLimit, setSavingWithdrawalLimit] = useState(false);
-  const [adStrategy, setAdStrategy] = useState('ADMOB_FIRST');
+  const [adStrategy, setAdStrategy] = useState('ADMOB_ONLY');
   const [savingAdStrategy, setSavingAdStrategy] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
   const [simResults, setSimResults] = useState(null);
@@ -1126,14 +1126,14 @@ export default function AdminSpinWheel() {
         }}>
           {[
             {
-              value: 'ADMOB_FIRST',
-              title: 'AdMob Primary (Unity Backup)',
-              desc: 'Recommended when AdMob has no limit. Falls back to Unity automatically if AdMob fails.'
+              value: 'ADMOB_ONLY',
+              title: 'AdMob Only (Recommended)',
+              desc: 'Uses Google AdMob strictly with zero Unity Ads backup or 3-min lockout.'
             },
             {
-              value: 'ADMOB_ONLY',
-              title: 'AdMob Only',
-              desc: 'Uses Google AdMob strictly. Unity Ads will not be shown.'
+              value: 'ADMOB_FIRST',
+              title: 'AdMob Primary (Unity Backup)',
+              desc: 'Tries AdMob first and falls back to Unity if AdMob fails.'
             },
             {
               value: 'UNITY_FIRST',

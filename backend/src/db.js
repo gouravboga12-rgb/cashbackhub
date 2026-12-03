@@ -212,7 +212,11 @@ async function syncToPostgres(data) {
 
       const psExtra = {
         min_withdrawal_rupees: ps.min_withdrawal_rupees !== undefined ? ps.min_withdrawal_rupees : 100,
-        ad_strategy: ps.ad_strategy || 'ADMOB_FIRST',
+        ad_strategy: ps.ad_strategy || 'ADMOB_ONLY',
+        unity_game_id: ps.unity_game_id || '800454462',
+        unity_rewarded_id: ps.unity_rewarded_id || 'Rewarded_Android',
+        unity_interstitial_id: ps.unity_interstitial_id || 'Interstitial_Android',
+        unity_banner_id: ps.unity_banner_id || 'Banner_Android',
         guide_video_url: ps.guide_video_url || '',
         guide_video_title: ps.guide_video_title || 'How to Use Perkfy & Earn Rewards Daily',
         guide_video_description: ps.guide_video_description || 'Watch this video to learn how to use the app correctly, play games, and earn real rewards!',
