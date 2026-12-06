@@ -14,7 +14,9 @@ import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
 import api from '../services/api';
 import { showInAppNotification } from '../services/notificationService';
-import { showRewardedAd } from '../services/adService';
+import { showRewardedAd, notifyActivityCooldown, setLastAdCompletedAt } from '../services/adService';
+import { useActivityCooldown } from '../hooks/useActivityCooldown';
+import ActivityCooldownBanner from './ActivityCooldownBanner';
 
 interface SocialTask {
   id: string;
@@ -82,6 +84,7 @@ export default function SocialConnect({ user, refreshWallet }: SocialConnectProp
   const [taskStatus, setTaskStatus] = useState<Record<string, string>>({});
   const [activeModalTask, setActiveModalTask] = useState<SocialTask | null>(null);
   const [claimingId, setClaimingId] = useState<string | null>(null);
+  const { remainingSec: cooldownSec, isCooldownActive } = useActivityCooldown();
 
   const fetchStatus = useCallback(async () => {
     if (!currentUserId) return;
@@ -123,6 +126,10 @@ export default function SocialConnect({ user, refreshWallet }: SocialConnectProp
 
   const handleClaimReward = async (task: SocialTask) => {
     if (taskStatus[task.id] === 'done' || claimingId) return;
+    if (isCooldownActive) {
+      notifyActivityCooldown(cooldownSec);
+      return;
+    }
 
     setClaimingId(task.id);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
@@ -138,6 +145,7 @@ export default function SocialConnect({ user, refreshWallet }: SocialConnectProp
       const res = await api.post('/social-connect/claim', { platform: task.id });
       if (res.data?.success) {
         setTaskStatus((prev) => ({ ...prev, [task.id]: 'done' }));
+        setLastAdCompletedAt();
         setActiveModalTask(null);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         showInAppNotification('Reward Claimed! 🎁', `+10 Points earned for connecting on ${task.name}!`);
@@ -164,6 +172,10 @@ export default function SocialConnect({ user, refreshWallet }: SocialConnectProp
       <View style={styles.headerRow}>
         <Text style={styles.headerTitle}>Social Connect</Text>
       </View>
+
+      {Object.values(taskStatus).includes('claim') && (
+        <ActivityCooldownBanner remainingSec={cooldownSec} style={{ marginTop: 8, marginBottom: 4 }} />
+      )}
 
       <View style={styles.tasksContainer}>
         {SOCIAL_TASKS.map((task, i) => {
@@ -214,10 +226,12 @@ export default function SocialConnect({ user, refreshWallet }: SocialConnectProp
                   onPress={() => handleClaimReward(task)}
                   disabled={isClaiming}
                   activeOpacity={0.85}
-                  style={styles.claimRewardBtn}
+                  style={[styles.claimRewardBtn, isCooldownActive && { opacity: 0.7 }]}
                 >
                   {isClaiming ? (
                     <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : isCooldownActive ? (
+                    <Text style={styles.claimRewardBtnText}>Wait {cooldownSec}s</Text>
                   ) : (
                     <>
                       <Gift size={14} color="#FFFFFF" />
@@ -297,28 +311,35 @@ export default function SocialConnect({ user, refreshWallet }: SocialConnectProp
               </TouchableOpacity>
 
               {taskStatus[activeModalTask.id] === 'claim' && (
-                <TouchableOpacity
-                  onPress={() => handleClaimReward(activeModalTask)}
-                  disabled={claimingId === activeModalTask.id}
-                  activeOpacity={0.85}
-                  style={{ width: '100%', marginTop: 12 }}
-                >
-                  <LinearGradient
-                    colors={['#22C55E', '#16A34A']}
-                    style={styles.modalActionBtn}
+                <>
+                  <ActivityCooldownBanner remainingSec={cooldownSec} style={{ marginTop: 12, marginBottom: 0 }} />
+                  <TouchableOpacity
+                    onPress={() => handleClaimReward(activeModalTask)}
+                    disabled={claimingId === activeModalTask.id}
+                    activeOpacity={0.85}
+                    style={[{ width: '100%', marginTop: 12 }, isCooldownActive && { opacity: 0.7 }]}
                   >
-                    {claimingId === activeModalTask.id ? (
-                      <ActivityIndicator size="small" color="#FFFFFF" />
-                    ) : (
-                      <>
-                        <Gift size={16} color="#FFFFFF" />
+                    <LinearGradient
+                      colors={['#22C55E', '#16A34A']}
+                      style={styles.modalActionBtn}
+                    >
+                      {claimingId === activeModalTask.id ? (
+                        <ActivityIndicator size="small" color="#FFFFFF" />
+                      ) : isCooldownActive ? (
                         <Text style={styles.modalActionBtnText}>
-                          I Followed — Claim +10 Points
+                          Cooldown: {cooldownSec}s Wait...
                         </Text>
-                      </>
-                    )}
-                  </LinearGradient>
-                </TouchableOpacity>
+                      ) : (
+                        <>
+                          <Gift size={16} color="#FFFFFF" />
+                          <Text style={styles.modalActionBtnText}>
+                            I Followed — Claim +10 Points
+                          </Text>
+                        </>
+                      )}
+                    </LinearGradient>
+                  </TouchableOpacity>
+                </>
               )}
             </View>
           )}

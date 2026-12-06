@@ -38,6 +38,7 @@ export default function AdminSpinWheel() {
   const [savingReferral, setSavingReferral] = useState(false);
   const [savingWithdrawalLimit, setSavingWithdrawalLimit] = useState(false);
   const [adStrategy, setAdStrategy] = useState('ADMOB_ONLY');
+  const [activityCooldownSeconds, setActivityCooldownSeconds] = useState(15);
   const [savingAdStrategy, setSavingAdStrategy] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
   const [simResults, setSimResults] = useState(null);
@@ -91,7 +92,12 @@ export default function AdminSpinWheel() {
         if (res.data.ad_strategy !== undefined) {
           setAdStrategy(res.data.ad_strategy);
         } else if (res.data.platform_settings?.ad_strategy !== undefined) {
-          setAdStrategy(res.data.platform_settings.ad_strategy);
+          setAdStrategy(res.data.ad_strategy || res.data.platform_settings.ad_strategy);
+        }
+        if (res.data.activity_cooldown_seconds !== undefined) {
+          setActivityCooldownSeconds(res.data.activity_cooldown_seconds);
+        } else if (res.data.platform_settings?.activity_cooldown_seconds !== undefined) {
+          setActivityCooldownSeconds(res.data.platform_settings.activity_cooldown_seconds);
         }
       }
     } catch (err) {
@@ -410,7 +416,11 @@ export default function AdminSpinWheel() {
   const handleSaveAdStrategy = async () => {
     try {
       setSavingAdStrategy(true);
-      const payload = { ad_strategy: adStrategy };
+      const parsedCooldown = Math.max(0, Math.min(300, parseInt(activityCooldownSeconds, 10) || 0));
+      const payload = {
+        ad_strategy: adStrategy,
+        activity_cooldown_seconds: parsedCooldown
+      };
       let responseData = null;
       try {
         const res = await adminApi.put('/admin/settings', payload);
@@ -421,7 +431,9 @@ export default function AdminSpinWheel() {
       }
       if (responseData) {
         const savedMode = responseData.platform_settings?.ad_strategy || responseData.ad_strategy || adStrategy;
+        const savedCooldown = responseData.platform_settings?.activity_cooldown_seconds ?? responseData.activity_cooldown_seconds ?? parsedCooldown;
         setAdStrategy(savedMode);
+        setActivityCooldownSeconds(savedCooldown);
         if (responseData.platform_settings) {
           syncPlatformSettingsLocal(responseData.platform_settings);
         }
@@ -431,7 +443,7 @@ export default function AdminSpinWheel() {
           UNITY_FIRST: 'Unity Primary (AdMob Backup)',
           UNITY_ONLY: 'Unity Ads Only'
         };
-        showToast(`Live Ad Network switched to: ${labels[savedMode] || savedMode}`);
+        showToast(`Live Ad Network: ${labels[savedMode] || savedMode} (${savedCooldown}s activity cooldown)`);
       }
     } catch (err) {
       alert(err.response?.data?.message || 'Error updating live ad network strategy.');
@@ -1184,6 +1196,46 @@ export default function AdminSpinWheel() {
               </button>
             );
           })}
+        </div>
+
+        <div style={{
+          marginTop: '14px',
+          paddingTop: '14px',
+          borderTop: '1px solid #F1F5F9',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '12px'
+        }}>
+          <div>
+            <div style={{ fontSize: '0.86rem', fontWeight: 700, color: '#0F172A' }}>
+              Cross-Activity Ad Cooldown (Seconds)
+            </div>
+            <div style={{ fontSize: '0.75rem', color: '#64748B' }}>
+              Minimum wait time after any activity before another Spin, Dice, Video Perk, Mystery Box, or Check-In starts (v1.2.5+, default 15s).
+            </div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <input
+              type="number"
+              min={0}
+              max={300}
+              value={activityCooldownSeconds}
+              onChange={(e) => setActivityCooldownSeconds(e.target.value)}
+              style={{
+                width: '88px',
+                padding: '8px 10px',
+                borderRadius: '8px',
+                border: '1.5px solid #CBD5E1',
+                fontSize: '0.9rem',
+                fontWeight: 700,
+                color: '#0F172A',
+                textAlign: 'center'
+              }}
+            />
+            <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#64748B' }}>sec</span>
+          </div>
         </div>
       </div>
 

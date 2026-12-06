@@ -213,6 +213,7 @@ async function syncToPostgres(data) {
       const psExtra = {
         min_withdrawal_rupees: ps.min_withdrawal_rupees !== undefined ? ps.min_withdrawal_rupees : 100,
         ad_strategy: ps.ad_strategy || 'ADMOB_ONLY',
+        activity_cooldown_seconds: ps.activity_cooldown_seconds !== undefined ? ps.activity_cooldown_seconds : 15,
         unity_game_id: ps.unity_game_id || '800454462',
         unity_rewarded_id: ps.unity_rewarded_id || 'Rewarded_Android',
         unity_interstitial_id: ps.unity_interstitial_id || 'Interstitial_Android',

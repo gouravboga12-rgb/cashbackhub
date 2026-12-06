@@ -4014,6 +4014,7 @@ app.get('/api/v1/admin/spin-wheel', authenticateAdmin, async (req, res) => {
     min_withdrawal_rupees: db.platform_settings?.min_withdrawal_rupees !== undefined ? db.platform_settings.min_withdrawal_rupees : 100,
     min_withdrawal_points: db.platform_settings?.min_withdrawal_points !== undefined ? db.platform_settings.min_withdrawal_points : (db.platform_settings?.min_withdrawal_rupees || 100) * (db.platform_settings?.points_to_rupee_ratio || 10),
     ad_strategy: db.platform_settings?.ad_strategy || 'ADMOB_ONLY',
+    activity_cooldown_seconds: db.platform_settings?.activity_cooldown_seconds !== undefined ? db.platform_settings.activity_cooldown_seconds : 15,
     platform_settings: db.platform_settings,
     today_spins_total: todaySpinsTotal
   });
@@ -4078,6 +4079,12 @@ app.put('/api/v1/admin/spin-wheel', authenticateAdmin, async (req, res) => {
   if (req.body.ad_strategy !== undefined && ['ADMOB_FIRST', 'UNITY_FIRST', 'UNITY_ONLY', 'ADMOB_ONLY'].includes(req.body.ad_strategy)) {
     db.platform_settings.ad_strategy = req.body.ad_strategy;
   }
+  if (req.body.activity_cooldown_seconds !== undefined) {
+    const parsedCooldown = parseInt(req.body.activity_cooldown_seconds, 10);
+    if (!isNaN(parsedCooldown)) {
+      db.platform_settings.activity_cooldown_seconds = Math.max(0, Math.min(300, parsedCooldown));
+    }
+  }
 
   // Update slices if provided
   if (Array.isArray(slices) && slices.length > 0) {
@@ -4119,7 +4126,8 @@ app.put('/api/v1/admin/spin-wheel', authenticateAdmin, async (req, res) => {
     referral_reward_points: db.platform_settings.referral_reward_points !== undefined ? db.platform_settings.referral_reward_points : 100,
     min_withdrawal_rupees: db.platform_settings.min_withdrawal_rupees !== undefined ? db.platform_settings.min_withdrawal_rupees : 100,
     min_withdrawal_points: db.platform_settings.min_withdrawal_points !== undefined ? db.platform_settings.min_withdrawal_points : (db.platform_settings.min_withdrawal_rupees || 100) * (db.platform_settings.points_to_rupee_ratio || 10),
-    ad_strategy: db.platform_settings.ad_strategy || 'ADMOB_ONLY'
+    ad_strategy: db.platform_settings.ad_strategy || 'ADMOB_ONLY',
+    activity_cooldown_seconds: db.platform_settings.activity_cooldown_seconds !== undefined ? db.platform_settings.activity_cooldown_seconds : 15
   });
 });
 
@@ -4145,6 +4153,7 @@ app.get('/api/v1/platform-settings', (req, res) => {
       min_withdrawal_points: minWithdrawalPoints,
       currency: ps.currency || 'INR',
       ad_strategy: ps.ad_strategy || 'ADMOB_ONLY',
+      activity_cooldown_seconds: ps.activity_cooldown_seconds !== undefined ? ps.activity_cooldown_seconds : 15,
       unity_game_id: ps.unity_game_id || '800454462',
       unity_rewarded_id: ps.unity_rewarded_id || 'Rewarded_Android',
       unity_interstitial_id: ps.unity_interstitial_id || 'Interstitial_Android',
@@ -4193,6 +4202,7 @@ app.get('/api/v1/admin/settings', authenticateAdmin, (req, res) => {
     min_withdrawal_rupees: minWithdrawalRupees,
     min_withdrawal_points: minWithdrawalRupees * ratio,
     ad_strategy: db.platform_settings?.ad_strategy || 'ADMOB_ONLY',
+    activity_cooldown_seconds: db.platform_settings?.activity_cooldown_seconds !== undefined ? db.platform_settings.activity_cooldown_seconds : 15,
     admin_alert_emails: db.platform_settings?.admin_alert_emails || ['perkfy2026@gmail.com', 'chvs2026@gmail.com'],
     guide_video_url: db.platform_settings?.guide_video_url !== undefined ? db.platform_settings.guide_video_url : '',
     guide_video_title: db.platform_settings?.guide_video_title || 'How to Use Perkfy & Earn Rewards Daily',
@@ -4230,6 +4240,12 @@ app.put('/api/v1/admin/guidelines', authenticateAdmin, async (req, res) => {
   if (guidelines_text !== undefined) db.platform_settings.guidelines_text = String(guidelines_text).trim();
   if (req.body.ad_strategy !== undefined && ['ADMOB_FIRST', 'UNITY_FIRST', 'UNITY_ONLY', 'ADMOB_ONLY'].includes(req.body.ad_strategy)) {
     db.platform_settings.ad_strategy = req.body.ad_strategy;
+  }
+  if (req.body.activity_cooldown_seconds !== undefined) {
+    const parsedCooldown = parseInt(req.body.activity_cooldown_seconds, 10);
+    if (!isNaN(parsedCooldown)) {
+      db.platform_settings.activity_cooldown_seconds = Math.max(0, Math.min(300, parsedCooldown));
+    }
   }
   if (strict_policy_warning !== undefined) db.platform_settings.strict_policy_warning = String(strict_policy_warning).trim();
   if (custom_guidelines !== undefined && Array.isArray(custom_guidelines)) {
@@ -4293,6 +4309,12 @@ app.put('/api/v1/admin/settings', authenticateAdmin, async (req, res) => {
   if (guidelines_text !== undefined) db.platform_settings.guidelines_text = String(guidelines_text).trim();
   if (req.body.ad_strategy !== undefined && ['ADMOB_FIRST', 'UNITY_FIRST', 'UNITY_ONLY', 'ADMOB_ONLY'].includes(req.body.ad_strategy)) {
     db.platform_settings.ad_strategy = req.body.ad_strategy;
+  }
+  if (req.body.activity_cooldown_seconds !== undefined) {
+    const parsedCooldown = parseInt(req.body.activity_cooldown_seconds, 10);
+    if (!isNaN(parsedCooldown)) {
+      db.platform_settings.activity_cooldown_seconds = Math.max(0, Math.min(300, parsedCooldown));
+    }
   }
   if (req.body.unity_game_id !== undefined && String(req.body.unity_game_id).trim()) {
     db.platform_settings.unity_game_id = String(req.body.unity_game_id).trim();
@@ -4402,7 +4424,38 @@ app.post('/api/v1/spin/play', authenticateToken, async (req, res) => {
     });
   }
 
-  // Deduct spin fee
+  // Roll reset if needed BEFORE checking slice eligibility or deducting spin fee
+  db.spin_configurations.forEach(slice => {
+    if (slice.last_reset_date !== todayStr) {
+      slice.today_awarded_count = 0;
+      slice.last_reset_date = todayStr;
+    }
+  });
+
+  // Filter available slices (excluding exhausted daily limit or inactive)
+  const allSlices = db.spin_configurations || [];
+  const eligibleSlices = allSlices.filter(s => {
+    if (!s.is_active) return false;
+    if (s.daily_limit > 0 && s.today_awarded_count >= s.daily_limit) {
+      return false; // DAILY LIMIT EXCEEDED -> Exclude from selection
+    }
+    return true;
+  });
+
+  const activeZeroSlices = allSlices.filter(s => s.is_active && (s.reward_points || 0) === 0);
+  const anyZeroSlices = allSlices.filter(s => (s.reward_points || 0) === 0);
+  const activePool = eligibleSlices.length > 0
+    ? eligibleSlices
+    : (activeZeroSlices.length > 0 ? activeZeroSlices : anyZeroSlices);
+
+  if (activePool.length === 0) {
+    return res.status(400).json({
+      success: false,
+      message: 'All spin wheel reward budgets for today have been reached! Please check back tomorrow.'
+    });
+  }
+
+  // Deduct spin fee only after verifying an eligible slice exists
   let spinFeeTx = null;
   if (costPerSpin > 0) {
     const balanceBeforeEntry = wallet.available_points;
@@ -4425,26 +4478,7 @@ app.post('/api/v1/spin/play', authenticateToken, async (req, res) => {
     db.wallet_transactions.unshift(spinFeeTx);
   }
 
-  // Roll reset if needed
-  db.spin_configurations.forEach(slice => {
-    if (slice.last_reset_date !== todayStr) {
-      slice.today_awarded_count = 0;
-      slice.last_reset_date = todayStr;
-    }
-  });
-
-  // Filter available slices (excluding exhausted daily limit or inactive)
-  const allSlices = db.spin_configurations;
-  const eligibleSlices = allSlices.filter(s => {
-    if (!s.is_active) return false;
-    if (s.daily_limit > 0 && s.today_awarded_count >= s.daily_limit) {
-      return false; // DAILY LIMIT EXCEEDED -> Exclude from selection
-    }
-    return true;
-  });
-
   // Weighted Selection among eligible slices
-  const activePool = eligibleSlices.length > 0 ? eligibleSlices : allSlices.filter(s => s.reward_points === 0);
   const totalWeight = activePool.reduce((sum, slice) => sum + (slice.probability_weight || 10), 0);
   let randomNum = Math.random() * totalWeight;
   let winningSlice = activePool[0];

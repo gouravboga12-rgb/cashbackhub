@@ -16,7 +16,9 @@ import * as Haptics from 'expo-haptics';
 import { useAuth } from '../context/AuthContext';
 import api from '../services/api';
 import { playNotificationAudio, showInAppNotification, triggerPushNotification } from '../services/notificationService';
-import { showRewardedAd } from '../services/adService';
+import { showRewardedAd, notifyActivityCooldown, setLastAdCompletedAt } from '../services/adService';
+import { useActivityCooldown } from '../hooks/useActivityCooldown';
+import ActivityCooldownBanner from '../components/ActivityCooldownBanner';
 
 const DEFAULT_SLOTS = [
   { id: 'rewarded_slot_1', title: 'Daily Rewarded Video #1', points: 10 },
@@ -43,6 +45,7 @@ export default function WatchAdsScreen({ navigation }: any) {
   const [adRewardPoints, setAdRewardPoints] = useState(10);
   const [selectedSlot, setSelectedSlot] = useState<any | null>(null);
   const [isClaiming, setIsClaiming] = useState(false);
+  const { remainingSec: cooldownSec, isCooldownActive } = useActivityCooldown();
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
@@ -72,9 +75,13 @@ export default function WatchAdsScreen({ navigation }: any) {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   };
 
-  // Google AdMob Rewarded Video completion handler
+  // Google AdMob/Unity Rewarded Video completion handler
   const handleCompleteRewardedAd = async () => {
     if (!selectedSlot || isClaiming) return;
+    if (isCooldownActive) {
+      notifyActivityCooldown(cooldownSec);
+      return;
+    }
     setIsClaiming(true);
     setErrorMsg('');
     setSuccessMsg('');
@@ -94,6 +101,7 @@ export default function WatchAdsScreen({ navigation }: any) {
         setCompletedIds(updated);
         setCompletedCount(updated.length);
         setSuccessMsg(`+${pts} Points added!`);
+        setLastAdCompletedAt();
 
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         playNotificationAudio().catch(() => {});
@@ -149,6 +157,8 @@ export default function WatchAdsScreen({ navigation }: any) {
             </Text>
           </View>
         </View>
+
+        <ActivityCooldownBanner remainingSec={cooldownSec} />
 
         {ads.map((slot) => {
           const isDone = completedIds.includes(slot.id);
@@ -225,6 +235,8 @@ export default function WatchAdsScreen({ navigation }: any) {
               </View>
             ) : null}
 
+            <ActivityCooldownBanner remainingSec={cooldownSec} />
+
             <View style={styles.modalActions}>
               <TouchableOpacity
                 onPress={() => setSelectedSlot(null)}
@@ -237,12 +249,16 @@ export default function WatchAdsScreen({ navigation }: any) {
               <TouchableOpacity
                 onPress={handleCompleteRewardedAd}
                 disabled={isClaiming}
-                style={styles.claimBtn}
+                style={[styles.claimBtn, (isClaiming || isCooldownActive) && { opacity: 0.7 }]}
               >
                 {isClaiming ? (
                   <View style={styles.btnRow}>
                     <ActivityIndicator size="small" color="#FFFFFF" />
                     <Text style={styles.claimBtnText}>Completing...</Text>
+                  </View>
+                ) : isCooldownActive ? (
+                  <View style={styles.btnRow}>
+                    <Text style={styles.claimBtnText}>Cooldown: {cooldownSec}s Wait...</Text>
                   </View>
                 ) : (
                   <View style={styles.btnRow}>

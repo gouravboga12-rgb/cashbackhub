@@ -7,6 +7,10 @@ const UNITY_ADS_SDK_VERSION = '4.12.5';
 const UNITY_ADS_MODULE_JAVA = `package com.perkfy.app;
 
 import android.app.Activity;
+import android.app.Application;
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 import androidx.annotation.NonNull;
 
 import com.facebook.react.bridge.Arguments;
@@ -25,6 +29,8 @@ import com.unity3d.ads.UnityAdsShowOptions;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class PerkfyUnityAdsModule extends ReactContextBaseJavaModule {
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
     public PerkfyUnityAdsModule(ReactApplicationContext reactContext) {
         super(reactContext);
     }
@@ -36,70 +42,111 @@ public class PerkfyUnityAdsModule extends ReactContextBaseJavaModule {
     }
 
     @ReactMethod
-    public void initialize(String gameId, boolean testMode, final Promise promise) {
+    public void initialize(final String gameId, final boolean testMode, final Promise promise) {
         final AtomicBoolean settled = new AtomicBoolean(false);
-        try {
-            if (UnityAds.isInitialized()) {
-                if (settled.compareAndSet(false, true)) {
-                    promise.resolve(true);
-                }
-                return;
-            }
-            UnityAds.initialize(getReactApplicationContext(), gameId, testMode, new IUnityAdsInitializationListener() {
-                @Override
-                public void onInitializationComplete() {
-                    if (settled.compareAndSet(false, true)) {
-                        promise.resolve(true);
-                    }
-                }
-
-                @Override
-                public void onInitializationFailed(UnityAds.UnityAdsInitializationError error, String message) {
-                    if (settled.compareAndSet(false, true)) {
-                        promise.reject("UNITY_INIT_ERROR", error.name() + ": " + message);
-                    }
-                }
-            });
-        } catch (Exception e) {
+        if (gameId == null || gameId.trim().isEmpty()) {
             if (settled.compareAndSet(false, true)) {
-                promise.reject("UNITY_INIT_EXCEPTION", e.getMessage());
+                promise.reject("UNITY_INVALID_GAME_ID", "Game ID is empty");
             }
+            return;
         }
+
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (UnityAds.isInitialized()) {
+                        if (settled.compareAndSet(false, true)) {
+                            promise.resolve(true);
+                        }
+                        return;
+                    }
+
+                    // UnityServices.initialize requires an Application or Activity context (rejects ReactApplicationContext wrapper)
+                    Context appCtx = getReactApplicationContext().getApplicationContext();
+                    Activity currentActivity = getCurrentActivity();
+                    Context initContext = (appCtx instanceof Application)
+                        ? appCtx
+                        : (currentActivity != null ? currentActivity : getReactApplicationContext());
+
+                    UnityAds.initialize(initContext, gameId.trim(), testMode, new IUnityAdsInitializationListener() {
+                        @Override
+                        public void onInitializationComplete() {
+                            if (settled.compareAndSet(false, true)) {
+                                promise.resolve(true);
+                            }
+                        }
+
+                        @Override
+                        public void onInitializationFailed(UnityAds.UnityAdsInitializationError error, String message) {
+                            if (settled.compareAndSet(false, true)) {
+                                String errCode = error != null ? error.name() : "UNKNOWN";
+                                promise.reject("UNITY_INIT_ERROR", errCode + ": " + message);
+                            }
+                        }
+                    });
+                } catch (Exception e) {
+                    if (settled.compareAndSet(false, true)) {
+                        promise.reject("UNITY_INIT_EXCEPTION", e.getMessage());
+                    }
+                }
+            }
+        });
     }
 
     @ReactMethod
-    public void load(String placementId, final Promise promise) {
+    public void load(final String placementId, final Promise promise) {
         final AtomicBoolean settled = new AtomicBoolean(false);
-        try {
-            UnityAds.load(placementId, new IUnityAdsLoadListener() {
-                @Override
-                public void onUnityAdsAdLoaded(String adUnitId) {
-                    if (settled.compareAndSet(false, true)) {
-                        promise.resolve(true);
-                    }
-                }
-
-                @Override
-                public void onUnityAdsFailedToLoad(String adUnitId, UnityAds.UnityAdsLoadError error, String message) {
-                    if (settled.compareAndSet(false, true)) {
-                        promise.reject("UNITY_LOAD_ERROR", error.name() + ": " + message);
-                    }
-                }
-            });
-        } catch (Exception e) {
+        if (placementId == null || placementId.trim().isEmpty()) {
             if (settled.compareAndSet(false, true)) {
-                promise.reject("UNITY_LOAD_EXCEPTION", e.getMessage());
+                promise.reject("UNITY_INVALID_PLACEMENT", "Placement ID is empty");
             }
+            return;
         }
+
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    UnityAds.load(placementId.trim(), new IUnityAdsLoadListener() {
+                        @Override
+                        public void onUnityAdsAdLoaded(String adUnitId) {
+                            if (settled.compareAndSet(false, true)) {
+                                promise.resolve(true);
+                            }
+                        }
+
+                        @Override
+                        public void onUnityAdsFailedToLoad(String adUnitId, UnityAds.UnityAdsLoadError error, String message) {
+                            if (settled.compareAndSet(false, true)) {
+                                String errCode = error != null ? error.name() : "UNKNOWN";
+                                promise.reject("UNITY_LOAD_ERROR", errCode + ": " + message);
+                            }
+                        }
+                    });
+                } catch (Exception e) {
+                    if (settled.compareAndSet(false, true)) {
+                        promise.reject("UNITY_LOAD_EXCEPTION", e.getMessage());
+                    }
+                }
+            }
+        });
     }
 
     @ReactMethod
     public void show(final String placementId, final Promise promise) {
         final AtomicBoolean settled = new AtomicBoolean(false);
-        final Activity activity = getCurrentActivity();
-        if (activity == null) {
+        if (placementId == null || placementId.trim().isEmpty()) {
             if (settled.compareAndSet(false, true)) {
-                promise.reject("UNITY_NO_ACTIVITY", "Current activity is null");
+                promise.reject("UNITY_INVALID_PLACEMENT", "Placement ID is empty");
+            }
+            return;
+        }
+
+        final Activity activity = getCurrentActivity();
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            if (settled.compareAndSet(false, true)) {
+                promise.reject("UNITY_NO_ACTIVITY", "Current activity is unavailable");
             }
             return;
         }
@@ -108,11 +155,12 @@ public class PerkfyUnityAdsModule extends ReactContextBaseJavaModule {
             @Override
             public void run() {
                 try {
-                    UnityAds.show(activity, placementId, new UnityAdsShowOptions(), new IUnityAdsShowListener() {
+                    UnityAds.show(activity, placementId.trim(), new UnityAdsShowOptions(), new IUnityAdsShowListener() {
                         @Override
                         public void onUnityAdsShowFailure(String adUnitId, UnityAds.UnityAdsShowError error, String message) {
                             if (settled.compareAndSet(false, true)) {
-                                promise.reject("UNITY_SHOW_ERROR", error.name() + ": " + message);
+                                String errCode = error != null ? error.name() : "UNKNOWN";
+                                promise.reject("UNITY_SHOW_ERROR", errCode + ": " + message);
                             }
                         }
 

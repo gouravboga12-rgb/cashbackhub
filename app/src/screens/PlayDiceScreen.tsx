@@ -27,7 +27,9 @@ import { useAuth } from '../context/AuthContext';
 import api from '../services/api';
 import Dice3D from '../components/Dice3D';
 import { playNotificationAudio, showInAppNotification, triggerPushNotification } from '../services/notificationService';
-import { showRewardedAd } from '../services/adService';
+import { showRewardedAd, notifyActivityCooldown, setLastAdCompletedAt } from '../services/adService';
+import { useActivityCooldown } from '../hooks/useActivityCooldown';
+import ActivityCooldownBanner from '../components/ActivityCooldownBanner';
 
 const DEFAULT_FACES = [
   { face: 1, points: 0, label: 'Better Luck Next Time' },
@@ -52,6 +54,7 @@ export default function PlayDiceScreen({ navigation }: any) {
   const [recentRolls, setRecentRolls] = useState<any[]>([]);
   const [rollResult, setRollResult] = useState<{ face: number; points: number; label: string } | null>(null);
   const [isPreparingAd, setIsPreparingAd] = useState(false);
+  const { remainingSec: cooldownSec, isCooldownActive } = useActivityCooldown();
   const diceScaleAnim = useRef(new Animated.Value(1)).current;
 
   useFocusEffect(
@@ -84,6 +87,10 @@ export default function PlayDiceScreen({ navigation }: any) {
 
   const handleInitiateRoll = async () => {
     if (completedCount >= dailyLimit || isRolling || isPreparingAd) return;
+    if (isCooldownActive) {
+      notifyActivityCooldown(cooldownSec);
+      return;
+    }
 
     // 1. Immediate Tactile Vibration Feedback upon touch
     try {
@@ -144,6 +151,7 @@ export default function PlayDiceScreen({ navigation }: any) {
 
         setTimeout(async () => {
           setIsRolling(false);
+          setLastAdCompletedAt();
           setRollResult({ face: winningFace, points: awardedPoints, label });
           setCompletedCount(res.data.rolls_completed_today ?? completedCount + 1);
 
@@ -273,6 +281,7 @@ export default function PlayDiceScreen({ navigation }: any) {
 
           {/* Action Button */}
           <View style={styles.actionWrap}>
+            <ActivityCooldownBanner remainingSec={cooldownSec} />
             {isLimitReached ? (
               <View style={styles.limitReachedBox}>
                 <Text style={styles.limitReachedText}>
@@ -284,7 +293,7 @@ export default function PlayDiceScreen({ navigation }: any) {
                 onPress={handleInitiateRoll}
                 disabled={isRolling || isPreparingAd}
                 activeOpacity={0.85}
-                style={[styles.rollBtn, (isRolling || isPreparingAd) && styles.rollBtnDisabled]}
+                style={[styles.rollBtn, (isRolling || isPreparingAd || isCooldownActive) && styles.rollBtnDisabled]}
               >
                 {isRolling ? (
                   <View style={styles.btnRow}>
@@ -295,6 +304,11 @@ export default function PlayDiceScreen({ navigation }: any) {
                   <View style={styles.btnRow}>
                     <ActivityIndicator size="small" color="#FFFFFF" />
                     <Text style={styles.rollBtnText}>🎬 Loading Sponsor Ad...</Text>
+                  </View>
+                ) : isCooldownActive ? (
+                  <View style={styles.btnRow}>
+                    <Clock size={18} color="#FFFFFF" />
+                    <Text style={styles.rollBtnText}>Cooldown: {cooldownSec}s Wait...</Text>
                   </View>
                 ) : (
                   <View style={styles.btnRow}>

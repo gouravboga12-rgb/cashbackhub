@@ -17,7 +17,9 @@ import * as Haptics from 'expo-haptics';
 import { useAuth } from '../context/AuthContext';
 import api from '../services/api';
 import { playNotificationAudio, showInAppNotification, triggerPushNotification } from '../services/notificationService';
-import { showRewardedAd } from '../services/adService';
+import { showRewardedAd, notifyActivityCooldown, setLastAdCompletedAt } from '../services/adService';
+import { useActivityCooldown } from '../hooks/useActivityCooldown';
+import ActivityCooldownBanner from '../components/ActivityCooldownBanner';
 
 export default function MysteryBoxScreen({ navigation }: any) {
   const { wallet, refreshWallet } = useAuth();
@@ -32,6 +34,7 @@ export default function MysteryBoxScreen({ navigation }: any) {
   const [tierLabel, setTierLabel] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [settings, setSettings] = useState<any>(null);
+  const { remainingSec: cooldownSec, isCooldownActive } = useActivityCooldown();
 
   // Animation values
   const floatAnim = useRef(new Animated.Value(0)).current;
@@ -109,6 +112,10 @@ export default function MysteryBoxScreen({ navigation }: any) {
 
   const handleOpenBox = async () => {
     if (!eligible || boxState === 'shaking' || boxState === 'opened') return;
+    if (isCooldownActive) {
+      notifyActivityCooldown(cooldownSec);
+      return;
+    }
 
     // Strictly require full Rewarded Ad completion before opening mystery box & awarding points
     const adEarned = await showRewardedAd();
@@ -144,6 +151,7 @@ export default function MysteryBoxScreen({ navigation }: any) {
 
         setTimeout(async () => {
           setBoxState('opened');
+          setLastAdCompletedAt();
           showInAppNotification('Mystery Box Opened! 🎁', `+${pts} Points credited to your balance!`);
           triggerPushNotification('Mystery Box Winner! 📦', `You opened your daily mystery box and won +${pts} Points!`);
           await refreshWallet();
@@ -258,10 +266,18 @@ export default function MysteryBoxScreen({ navigation }: any) {
             )}
           </View>
 
+          <ActivityCooldownBanner remainingSec={cooldownSec} style={{ marginTop: 12 }} />
+
           {/* Action / Countdown */}
           {boxState === 'ready' && (
-            <TouchableOpacity onPress={handleOpenBox} style={styles.openBtn} activeOpacity={0.85}>
-              <Text style={styles.openBtnText}>✨ TAP TO OPEN BOX</Text>
+            <TouchableOpacity
+              onPress={handleOpenBox}
+              style={[styles.openBtn, isCooldownActive && { opacity: 0.7 }]}
+              activeOpacity={0.85}
+            >
+              <Text style={styles.openBtnText}>
+                {isCooldownActive ? `⏳ COOLDOWN: ${cooldownSec}s WAIT...` : '✨ TAP TO OPEN BOX'}
+              </Text>
             </TouchableOpacity>
           )}
 

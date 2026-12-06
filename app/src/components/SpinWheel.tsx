@@ -13,6 +13,9 @@ import {
 import Svg, { G, Path, Text as SvgText, Circle } from 'react-native-svg';
 import * as Haptics from 'expo-haptics';
 import { Trophy, Disc, Sparkles } from 'lucide-react-native';
+import { useActivityCooldown } from '../hooks/useActivityCooldown';
+import ActivityCooldownBanner from './ActivityCooldownBanner';
+import { notifyActivityCooldown, setLastAdCompletedAt } from '../services/adService';
 
 interface Slice {
   id: string;
@@ -58,6 +61,7 @@ export default function SpinWheel({
   ];
 
   const wheelSlices = slices.length > 0 ? slices : defaultSlices;
+  const { remainingSec: cooldownSec, isCooldownActive } = useActivityCooldown();
   const [spinning, setSpinning] = useState(false);
   const [resultModal, setResultModal] = useState<{ visible: boolean; points: number; message: string; data?: any }>({
     visible: false,
@@ -74,6 +78,10 @@ export default function SpinWheel({
 
   const handleSpinClick = async () => {
     if (spinning || spinsAvailable <= 0) return;
+    if (isCooldownActive) {
+      notifyActivityCooldown(cooldownSec);
+      return;
+    }
     if (userPoints < costPerSpin) {
       if (onNavigateToAds) onNavigateToAds();
       return;
@@ -125,6 +133,7 @@ export default function SpinWheel({
     }).start(() => {
       currentRotationRef.current = finalTarget;
       setSpinning(false);
+      setLastAdCompletedAt();
 
       if (wonPts > 0) {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -241,17 +250,24 @@ export default function SpinWheel({
 
       {/* Spin Action Trigger */}
       <View style={styles.actionRow}>
+        <ActivityCooldownBanner remainingSec={cooldownSec} />
         <TouchableOpacity
           onPress={handleSpinClick}
           disabled={spinning || spinsAvailable <= 0}
           activeOpacity={0.85}
           style={[
             styles.spinBtn,
-            (spinning || spinsAvailable <= 0) && styles.spinBtnDisabled,
+            (spinning || spinsAvailable <= 0 || isCooldownActive) && styles.spinBtnDisabled,
           ]}
         >
           <Text style={styles.spinBtnText}>
-            {spinning ? 'Spinning...' : spinsAvailable <= 0 ? 'No Spins Left' : `SPIN WHEEL (-${costPerSpin} Pts)`}
+            {spinning
+              ? 'Spinning...'
+              : spinsAvailable <= 0
+              ? 'No Spins Left'
+              : isCooldownActive
+              ? `⏳ Cooldown: ${cooldownSec}s Wait...`
+              : `SPIN WHEEL (-${costPerSpin} Pts)`}
           </Text>
         </TouchableOpacity>
 

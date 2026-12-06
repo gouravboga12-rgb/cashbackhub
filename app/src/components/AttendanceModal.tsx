@@ -32,7 +32,9 @@ import * as Haptics from 'expo-haptics';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { showInAppNotification, triggerPushNotification, playNotificationAudio } from '../services/notificationService';
-import { showInterstitialAd } from '../services/adService';
+import { showInterstitialAd, notifyActivityCooldown, setLastAdCompletedAt } from '../services/adService';
+import { useActivityCooldown } from '../hooks/useActivityCooldown';
+import ActivityCooldownBanner from './ActivityCooldownBanner';
 import { COLORS } from '../theme';
 
 interface AttendanceModalProps {
@@ -43,6 +45,7 @@ interface AttendanceModalProps {
 export default function AttendanceModal({ visible, onClose }: AttendanceModalProps) {
   const { user, wallet, refreshWallet } = useAuth();
   const insets = useSafeAreaInsets();
+  const { remainingSec: cooldownSec, isCooldownActive } = useActivityCooldown();
   const topPadding = Platform.OS === 'ios' ? Math.max(insets.top, 12) : (insets.top > 24 ? insets.top + 4 : 10);
   const [claiming, setClaiming] = useState(false);
   const [claimedState, setClaimedState] = useState(false);
@@ -97,6 +100,12 @@ export default function AttendanceModal({ visible, onClose }: AttendanceModalPro
       return;
     }
 
+    if (isCooldownActive) {
+      notifyActivityCooldown(cooldownSec);
+      setStatusMessage(`Cooldown running (${cooldownSec}s left). Please wait before marking attendance.`);
+      return;
+    }
+
     setClaiming(true);
     setStatusMessage('');
 
@@ -104,9 +113,18 @@ export default function AttendanceModal({ visible, onClose }: AttendanceModalPro
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
       // Show Ad before crediting attendance
-      const adShown = await showInterstitialAd();
+      let cooldownLeft = 0;
+      const adShown = await showInterstitialAd({
+        onCooldown: (sec) => {
+          cooldownLeft = sec;
+        },
+      });
       if (!adShown) {
         setClaiming(false);
+        if (cooldownLeft > 0) {
+          setStatusMessage(`Cooldown running (${cooldownLeft}s left). Please wait before marking attendance.`);
+          return;
+        }
         const failMsg = "Ad didn't come. Error. Points cannot be credited. Please try again some time later.";
         setStatusMessage("Ad didn't come. Please try again later.");
         Alert.alert('Ad Notice', failMsg);
@@ -118,6 +136,7 @@ export default function AttendanceModal({ visible, onClose }: AttendanceModalPro
       const awarded = res.data?.reward_points || rewardPoints;
 
       setClaimedState(true);
+      setLastAdCompletedAt();
       setStatusMessage(`+${awarded} Points Added!`);
       await AsyncStorage.setItem(`cashback_attendance_claimed_${userId}_${todayStr}`, 'true');
 
@@ -238,12 +257,14 @@ export default function AttendanceModal({ visible, onClose }: AttendanceModalPro
                 : `Push the button below to mark your attendance and get ${rewardPoints} points!`}
             </Text>
 
+            <ActivityCooldownBanner remainingSec={cooldownSec} style={{ marginTop: 10 }} />
+
             {/* Big Action Button */}
             <TouchableOpacity
               onPress={handleClaim}
               disabled={claiming}
               activeOpacity={0.85}
-              style={{ width: '100%' }}
+              style={[{ width: '100%' }, isCooldownActive && !claimedState && { opacity: 0.75 }]}
             >
               <LinearGradient
                 colors={
@@ -268,6 +289,8 @@ export default function AttendanceModal({ visible, onClose }: AttendanceModalPro
                       ? `Claiming +${rewardPoints} pts...`
                       : claimedState
                       ? 'Attendance Marked! ✓'
+                      : isCooldownActive
+                      ? `Cooldown: ${cooldownSec}s Wait...`
                       : 'Push to Mark Attendance'}
                   </Text>
                 </View>

@@ -59,8 +59,10 @@ let cachedDailyAdState: DailyAdProviderState | null = null;
 // Mobile-friendly timeouts + short 3-minute per-format AdMob retry cooldown (per device only)
 const ADMOB_REWARDED_LOAD_TIMEOUT_MS = 9000;
 const ADMOB_INTERSTITIAL_LOAD_TIMEOUT_MS = 7000;
-const UNITY_LOAD_TIMEOUT_MS = 8500;
+const UNITY_INIT_TIMEOUT_MS = 15000;
+const UNITY_LOAD_TIMEOUT_MS = 10000;
 const ADMOB_TEMP_COOLDOWN_MS = 3 * 60 * 1000;
+const DEFAULT_ACTIVITY_COOLDOWN_SECONDS = 15;
 
 const admobLastFailedAt: Record<AdFormatKey, number> = {
   rewarded: 0,
@@ -131,6 +133,10 @@ export function resetDailyAdStateCacheForTests(): void {
   preloadedRewardedAd = null;
   inFlightRewardedPreload = null;
   isUnityRewardedPreloaded = false;
+  lastUnityInitError = null;
+  lastAdTimestamp = 0;
+  AD_COOLDOWN_MS = DEFAULT_ACTIVITY_COOLDOWN_SECONDS * 1000;
+  notifyCooldownListeners();
 }
 
 export async function syncAdStrategyFromBackend(): Promise<void> {
@@ -157,6 +163,7 @@ export async function syncAdStrategyFromBackend(): Promise<void> {
           UNITY_ADS_CONFIG.GAME_ID = nextGameId;
           isUnityInitialized = false;
           unityInitPromise = null;
+          lastUnityInitError = null;
           isUnityRewardedPreloaded = false;
         }
       }
@@ -168,6 +175,13 @@ export async function syncAdStrategyFromBackend(): Promise<void> {
       }
       if (ps?.unity_banner_id && String(ps.unity_banner_id).trim()) {
         UNITY_ADS_CONFIG.BANNER = String(ps.unity_banner_id).trim();
+      }
+      if (ps?.activity_cooldown_seconds !== undefined) {
+        const parsedSec = Number(ps.activity_cooldown_seconds);
+        if (Number.isFinite(parsedSec) && parsedSec >= 0 && parsedSec <= 300) {
+          AD_COOLDOWN_MS = Math.round(parsedSec) * 1000;
+          notifyCooldownListeners();
+        }
       }
       lastStrategySyncAt = Date.now();
     } catch (err) {
@@ -209,16 +223,66 @@ let unityAdsModule: any = null;
 let isAdMobInitialized = false;
 let isUnityInitialized = false;
 let unityInitPromise: Promise<boolean> | null = null;
+let lastUnityInitError: any = null;
 let preloadedRewardedAd: any = null;
 let inFlightRewardedPreload: Promise<any | null> | null = null;
 let isUnityRewardedPreloaded = false;
 let unityRewardedPreloadPromise: Promise<boolean> | null = null;
 
-// Global state trackers for collision prevention and session management
+// Global state trackers for collision prevention, session management, and cross-activity pacing
 let isAnyAdActive = false;
 let hasShownSessionLoginAd = false;
 let lastAdTimestamp = 0;
-const AD_COOLDOWN_MS = 5000;
+let AD_COOLDOWN_MS = DEFAULT_ACTIVITY_COOLDOWN_SECONDS * 1000;
+const cooldownListeners = new Set<() => void>();
+
+function notifyCooldownListeners(): void {
+  cooldownListeners.forEach((listener) => {
+    try {
+      listener();
+    } catch {}
+  });
+}
+
+export function setLastAdCompletedAt(nowMs: number = Date.now()): void {
+  lastAdTimestamp = nowMs;
+  notifyCooldownListeners();
+}
+
+export function getActivityCooldownMs(): number {
+  return AD_COOLDOWN_MS;
+}
+
+export function getActivityCooldownEndsAt(): number {
+  return lastAdTimestamp > 0 && AD_COOLDOWN_MS > 0 ? lastAdTimestamp + AD_COOLDOWN_MS : 0;
+}
+
+export function getRemainingActivityCooldownSec(nowMs: number = Date.now()): number {
+  if (lastAdTimestamp <= 0 || AD_COOLDOWN_MS <= 0) return 0;
+  const remainingMs = lastAdTimestamp + AD_COOLDOWN_MS - nowMs;
+  return remainingMs > 0 ? Math.ceil(remainingMs / 1000) : 0;
+}
+
+export function getActivityCooldownNoticeMessage(remainingSec: number): string {
+  return `Cooldown time is running (${remainingSec}s left). Please wait before doing another activity.`;
+}
+
+export function notifyActivityCooldown(remainingSec: number = getRemainingActivityCooldownSec()): number {
+  if (remainingSec <= 0) return 0;
+  showInAppNotification(
+    'Activity Cooldown Running ⏳',
+    getActivityCooldownNoticeMessage(remainingSec),
+    'info'
+  );
+  return remainingSec;
+}
+
+export function subscribeActivityCooldown(listener: () => void): () => void {
+  cooldownListeners.add(listener);
+  return () => {
+    cooldownListeners.delete(listener);
+  };
+}
 
 export function isAnyAdShowing(): boolean {
   return isAnyAdActive;
@@ -297,7 +361,7 @@ function reportAdClientError(provider: 'admob' | 'unity', format: AdFormatKey, e
       brand: Device.brand || 'unknown',
       model: Device.modelName || 'unknown',
       os_version: Device.osVersion || String(Platform.Version),
-      app_version: '1.2.4',
+      app_version: '1.2.5',
     }).catch(() => {});
   } catch {}
 }
@@ -392,16 +456,21 @@ export async function initUnityAds(): Promise<boolean> {
   if (unityInitPromise) return unityInitPromise;
 
   const unity = getUnityAdsModule();
-  if (!unity) return false;
+  if (!unity) {
+    lastUnityInitError = 'UNITY_MODULE_NULL';
+    return false;
+  }
 
+  lastUnityInitError = null;
   unityInitPromise = (async () => {
     try {
       await withTimeout(
         unity.initialize(UNITY_ADS_CONFIG.GAME_ID, UNITY_ADS_CONFIG.TEST_MODE),
-        UNITY_LOAD_TIMEOUT_MS,
+        UNITY_INIT_TIMEOUT_MS,
         'Unity initialize'
       );
       isUnityInitialized = true;
+      lastUnityInitError = null;
       console.log(
         '[UnityAds] Standalone Unity Ads initialized successfully with Game ID:',
         UNITY_ADS_CONFIG.GAME_ID,
@@ -411,6 +480,7 @@ export async function initUnityAds(): Promise<boolean> {
       );
       return true;
     } catch (err) {
+      lastUnityInitError = err;
       console.warn('[UnityAds] Initialization warning:', err);
       unityInitPromise = null;
       return false;
@@ -488,7 +558,7 @@ async function executeUnityRewardedAd(): Promise<AdAttemptResult> {
   try {
     const ready = await initUnityAds();
     if (!ready) {
-      reportAdClientError('unity', 'rewarded', 'UNITY_INIT_FAILED');
+      reportAdClientError('unity', 'rewarded', lastUnityInitError || 'UNITY_INIT_FAILED');
       return 'load_failed';
     }
 
@@ -506,7 +576,7 @@ async function executeUnityRewardedAd(): Promise<AdAttemptResult> {
     isAnyAdActive = true;
     const result = await unity.show(UNITY_ADS_CONFIG.REWARDED);
     isAnyAdActive = false;
-    lastAdTimestamp = Date.now();
+    setLastAdCompletedAt();
 
     console.log('[UnityAds] Rewarded ad outcome:', result);
     if (CURRENT_AD_STRATEGY === 'UNITY_ONLY' || CURRENT_AD_STRATEGY === 'UNITY_FIRST') {
@@ -581,7 +651,7 @@ async function executeAdMobRewardedAd(): Promise<AdAttemptResult> {
       cleanupListeners();
       isAnyAdActive = false;
       if (didLoad) {
-        lastAdTimestamp = Date.now();
+        setLastAdCompletedAt();
         clearAdmobCooldown('rewarded');
       }
       if (outcome !== 'load_failed') {
@@ -720,6 +790,31 @@ export async function runWithDailyProviderSwitch(
   return admobResult;
 }
 
+function guardBeforeAdShow(options?: {
+  onCooldown?: (remainingSec: number) => void;
+  onFailed?: () => void;
+  onClosed?: () => void;
+}): boolean {
+  const remainingSec = getRemainingActivityCooldownSec();
+  if (remainingSec > 0) {
+    console.log(`[AdService] Global activity cooldown active (${remainingSec}s remaining).`);
+    notifyActivityCooldown(remainingSec);
+    options?.onCooldown?.(remainingSec);
+    options?.onFailed?.();
+    options?.onClosed?.();
+    return true;
+  }
+
+  if (isAnyAdActive) {
+    console.log('[AdService] Another ad is currently displaying.');
+    options?.onFailed?.();
+    options?.onClosed?.();
+    return true;
+  }
+
+  return false;
+}
+
 /**
  * Show a Rewarded Ad (Dual-Engine: Per-user, per-attempt AdMob <-> Unity switch)
  * Strictly guarantees: No Ad Completed = No Points.
@@ -728,25 +823,9 @@ export async function showRewardedAd(options?: {
   onRewarded?: () => void;
   onClosed?: () => void;
   onFailed?: () => void;
+  onCooldown?: (remainingSec: number) => void;
 }): Promise<boolean> {
-  const now = Date.now();
-  if (now - lastAdTimestamp < AD_COOLDOWN_MS) {
-    const remainingSec = Math.ceil((AD_COOLDOWN_MS - (now - lastAdTimestamp)) / 1000);
-    console.log(`[AdService] Rewarded cooldown active (${remainingSec}s remaining).`);
-    showInAppNotification(
-      'Sponsor Video Notice',
-      `Please wait ${remainingSec}s before requesting another sponsor video.`,
-      'info'
-    );
-    options?.onFailed?.();
-    options?.onClosed?.();
-    return false;
-  }
-
-  if (isAnyAdActive) {
-    console.log('[AdService] Another ad is currently displaying.');
-    options?.onFailed?.();
-    options?.onClosed?.();
+  if (guardBeforeAdShow(options)) {
     return false;
   }
 
@@ -781,11 +860,17 @@ export async function showRewardedAd(options?: {
  */
 async function executeUnityInterstitialAd(): Promise<AdAttemptResult> {
   const unity = getUnityAdsModule();
-  if (!unity) return 'load_failed';
+  if (!unity) {
+    reportAdClientError('unity', 'interstitial', 'UNITY_MODULE_NULL');
+    return 'load_failed';
+  }
 
   try {
     const ready = await initUnityAds();
-    if (!ready) return 'load_failed';
+    if (!ready) {
+      reportAdClientError('unity', 'interstitial', lastUnityInitError || 'UNITY_INIT_FAILED');
+      return 'load_failed';
+    }
 
     console.log('[UnityAds] Loading interstitial for placement:', UNITY_ADS_CONFIG.INTERSTITIAL);
     await withTimeout(
@@ -797,11 +882,12 @@ async function executeUnityInterstitialAd(): Promise<AdAttemptResult> {
     isAnyAdActive = true;
     const result = await unity.show(UNITY_ADS_CONFIG.INTERSTITIAL);
     isAnyAdActive = false;
-    lastAdTimestamp = Date.now();
+    setLastAdCompletedAt();
     return result?.state === 'completed' ? 'completed' : 'skipped';
   } catch (err) {
     isAnyAdActive = false;
     console.warn('[UnityAds] Interstitial failed:', err);
+    reportAdClientError('unity', 'interstitial', err);
     return 'load_failed';
   }
 }
@@ -847,7 +933,7 @@ function executeAdMobInterstitialAd(): Promise<AdAttemptResult> {
       cleanupListeners();
       isAnyAdActive = false;
       if (didLoad) {
-        lastAdTimestamp = Date.now();
+        setLastAdCompletedAt();
         clearAdmobCooldown('interstitial');
       }
       resolve(outcome);
@@ -897,17 +983,9 @@ function executeAdMobInterstitialAd(): Promise<AdAttemptResult> {
  */
 export async function showInterstitialAd(options?: {
   onClosed?: () => void;
+  onCooldown?: (remainingSec: number) => void;
 }): Promise<boolean> {
-  const now = Date.now();
-  if (now - lastAdTimestamp < AD_COOLDOWN_MS) {
-    console.log('[AdService] Interstitial cooldown active. Skipping to maintain clean ad pacing.');
-    options?.onClosed?.();
-    return false;
-  }
-
-  if (isAnyAdActive) {
-    console.log('[AdService] Another ad is currently displaying.');
-    options?.onClosed?.();
+  if (guardBeforeAdShow(options)) {
     return false;
   }
 
