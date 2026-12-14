@@ -268,6 +268,30 @@ export default function DashboardScreen({ navigation }: any) {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={['#5B21B6']} />}
         showsVerticalScrollIndicator={false}
       >
+        {Boolean(platformSettings?.maintenance_mode) && (
+          <View style={{
+            backgroundColor: '#FEF3C7',
+            borderColor: '#F59E0B',
+            borderWidth: 1.5,
+            borderRadius: 16,
+            padding: 16,
+            marginBottom: 16,
+            flexDirection: 'row',
+            alignItems: 'flex-start',
+            gap: 12,
+          }}>
+            <Text style={{ fontSize: 22, marginTop: 1 }}>🛠️</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 15, fontWeight: '800', color: '#92400E', marginBottom: 4 }}>
+                App Under Maintenance
+              </Text>
+              <Text style={{ fontSize: 13, color: '#78350F', lineHeight: 19 }}>
+                {platformSettings?.maintenance_message || 'The app is currently under scheduled maintenance. Ads and rewards will resume shortly. Thank you for your patience!'}
+              </Text>
+            </View>
+          </View>
+        )}
+
         {/* 1. 3D Visual Hero Banner - Exactly as Web */}
         <View style={styles.heroBannerCard}>
           <Image

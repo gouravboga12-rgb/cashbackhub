@@ -21,11 +21,11 @@ const PRODUCTION_IDS = {
   BANNER: 'ca-app-pub-6123762634210917/4200009503',
 };
 
-// Registered Standalone Production Unity Ads Credentials (Direct Waterfall Placements)
+// Registered Unity LevelPlay Mediation Credentials (ironSource + Unity Ads + InMobi)
 export const UNITY_ADS_CONFIG = {
-  GAME_ID: '800454462',
-  REWARDED: 'Rewarded_Android',
-  INTERSTITIAL: 'Interstitial_Android',
+  GAME_ID: '2a8e067e5',
+  REWARDED: '5hhce4zso0v1r538',
+  INTERSTITIAL: 'uqabrwufny2gu235',
   BANNER: 'Banner_Android',
   TEST_MODE: false,
 };
@@ -60,7 +60,7 @@ let cachedDailyAdState: DailyAdProviderState | null = null;
 const ADMOB_REWARDED_LOAD_TIMEOUT_MS = 9000;
 const ADMOB_INTERSTITIAL_LOAD_TIMEOUT_MS = 7000;
 const UNITY_INIT_TIMEOUT_MS = 15000;
-const UNITY_LOAD_TIMEOUT_MS = 10000;
+const UNITY_LOAD_TIMEOUT_MS = 15000;
 const ADMOB_TEMP_COOLDOWN_MS = 3 * 60 * 1000;
 const DEFAULT_ACTIVITY_COOLDOWN_SECONDS = 15;
 
@@ -157,8 +157,8 @@ export async function syncAdStrategyFromBackend(): Promise<void> {
         console.log('[AdService] Remote ad strategy synced from backend:', CURRENT_AD_STRATEGY);
       }
 
-      if (ps?.unity_game_id && String(ps.unity_game_id).trim()) {
-        const nextGameId = String(ps.unity_game_id).trim();
+      if (ps?.levelplay_app_key && String(ps.levelplay_app_key).trim()) {
+        const nextGameId = String(ps.levelplay_app_key).trim();
         if (nextGameId !== UNITY_ADS_CONFIG.GAME_ID) {
           UNITY_ADS_CONFIG.GAME_ID = nextGameId;
           isUnityInitialized = false;
@@ -167,14 +167,11 @@ export async function syncAdStrategyFromBackend(): Promise<void> {
           isUnityRewardedPreloaded = false;
         }
       }
-      if (ps?.unity_rewarded_id && String(ps.unity_rewarded_id).trim()) {
-        UNITY_ADS_CONFIG.REWARDED = String(ps.unity_rewarded_id).trim();
+      if (ps?.levelplay_rewarded_id && String(ps.levelplay_rewarded_id).trim()) {
+        UNITY_ADS_CONFIG.REWARDED = String(ps.levelplay_rewarded_id).trim();
       }
-      if (ps?.unity_interstitial_id && String(ps.unity_interstitial_id).trim()) {
-        UNITY_ADS_CONFIG.INTERSTITIAL = String(ps.unity_interstitial_id).trim();
-      }
-      if (ps?.unity_banner_id && String(ps.unity_banner_id).trim()) {
-        UNITY_ADS_CONFIG.BANNER = String(ps.unity_banner_id).trim();
+      if (ps?.levelplay_interstitial_id && String(ps.levelplay_interstitial_id).trim()) {
+        UNITY_ADS_CONFIG.INTERSTITIAL = String(ps.levelplay_interstitial_id).trim();
       }
       if (ps?.activity_cooldown_seconds !== undefined) {
         const parsedSec = Number(ps.activity_cooldown_seconds);
@@ -361,7 +358,7 @@ function reportAdClientError(provider: 'admob' | 'unity', format: AdFormatKey, e
       brand: Device.brand || 'unknown',
       model: Device.modelName || 'unknown',
       os_version: Device.osVersion || String(Platform.Version),
-      app_version: '1.2.5',
+      app_version: '1.2.8',
     }).catch(() => {});
   } catch {}
 }
@@ -582,7 +579,7 @@ async function executeUnityRewardedAd(): Promise<AdAttemptResult> {
     if (CURRENT_AD_STRATEGY === 'UNITY_ONLY' || CURRENT_AD_STRATEGY === 'UNITY_FIRST') {
       preloadUnityRewardedAd().catch(() => {});
     }
-    return result?.state === 'completed' ? 'completed' : 'skipped';
+    return (result?.completed === true || String(result?.state || '').toLowerCase() === 'completed') ? 'completed' : 'skipped';
   } catch (err) {
     isAnyAdActive = false;
     isUnityRewardedPreloaded = false;
@@ -883,7 +880,7 @@ async function executeUnityInterstitialAd(): Promise<AdAttemptResult> {
     const result = await unity.show(UNITY_ADS_CONFIG.INTERSTITIAL);
     isAnyAdActive = false;
     setLastAdCompletedAt();
-    return result?.state === 'completed' ? 'completed' : 'skipped';
+    return (result?.completed === true || String(result?.state || '').toLowerCase() === 'completed') ? 'completed' : 'skipped';
   } catch (err) {
     isAnyAdActive = false;
     console.warn('[UnityAds] Interstitial failed:', err);

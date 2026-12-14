@@ -4085,6 +4085,12 @@ app.put('/api/v1/admin/spin-wheel', authenticateAdmin, async (req, res) => {
       db.platform_settings.activity_cooldown_seconds = Math.max(0, Math.min(300, parsedCooldown));
     }
   }
+  if (req.body.maintenance_mode !== undefined) {
+    db.platform_settings.maintenance_mode = Boolean(req.body.maintenance_mode);
+  }
+  if (req.body.maintenance_message !== undefined) {
+    db.platform_settings.maintenance_message = String(req.body.maintenance_message).trim();
+  }
 
   // Update slices if provided
   if (Array.isArray(slices) && slices.length > 0) {
@@ -4154,6 +4160,8 @@ app.get('/api/v1/platform-settings', (req, res) => {
       currency: ps.currency || 'INR',
       ad_strategy: ps.ad_strategy || 'ADMOB_ONLY',
       activity_cooldown_seconds: ps.activity_cooldown_seconds !== undefined ? ps.activity_cooldown_seconds : 15,
+      maintenance_mode: Boolean(ps.maintenance_mode),
+      maintenance_message: ps.maintenance_message || 'The app is currently under scheduled maintenance. Ads and rewards will resume shortly. Thank you for your patience!',
       unity_game_id: ps.unity_game_id || '800454462',
       unity_rewarded_id: ps.unity_rewarded_id || 'Rewarded_Android',
       unity_interstitial_id: ps.unity_interstitial_id || 'Interstitial_Android',
@@ -4247,6 +4255,12 @@ app.put('/api/v1/admin/guidelines', authenticateAdmin, async (req, res) => {
       db.platform_settings.activity_cooldown_seconds = Math.max(0, Math.min(300, parsedCooldown));
     }
   }
+  if (req.body.maintenance_mode !== undefined) {
+    db.platform_settings.maintenance_mode = Boolean(req.body.maintenance_mode);
+  }
+  if (req.body.maintenance_message !== undefined) {
+    db.platform_settings.maintenance_message = String(req.body.maintenance_message).trim();
+  }
   if (strict_policy_warning !== undefined) db.platform_settings.strict_policy_warning = String(strict_policy_warning).trim();
   if (custom_guidelines !== undefined && Array.isArray(custom_guidelines)) {
     db.platform_settings.custom_guidelines = custom_guidelines;
@@ -4315,6 +4329,12 @@ app.put('/api/v1/admin/settings', authenticateAdmin, async (req, res) => {
     if (!isNaN(parsedCooldown)) {
       db.platform_settings.activity_cooldown_seconds = Math.max(0, Math.min(300, parsedCooldown));
     }
+  }
+  if (req.body.maintenance_mode !== undefined) {
+    db.platform_settings.maintenance_mode = Boolean(req.body.maintenance_mode);
+  }
+  if (req.body.maintenance_message !== undefined) {
+    db.platform_settings.maintenance_message = String(req.body.maintenance_message).trim();
   }
   if (req.body.unity_game_id !== undefined && String(req.body.unity_game_id).trim()) {
     db.platform_settings.unity_game_id = String(req.body.unity_game_id).trim();
