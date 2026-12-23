@@ -28,6 +28,7 @@ import AdminDiceGame from './pages/Admin/AdminDiceGame';
 import AdminMysteryBox from './pages/Admin/AdminMysteryBox';
 import AdminGuidelines from './pages/Admin/AdminGuidelines';
 import AdminActivities from './pages/Admin/AdminActivities';
+import AdminNotifications from './pages/Admin/AdminNotifications';
 import AdminAuditLogs from './pages/Admin/AdminAuditLogs';
 
 
@@ -403,6 +404,16 @@ function AppContent() {
             <AdminAuthGuard>
               <AdminLayout>
                 <AdminAuditLogs />
+              </AdminLayout>
+            </AdminAuthGuard>
+          }
+        />
+        <Route
+          path="/admin/notifications"
+          element={
+            <AdminAuthGuard>
+              <AdminLayout>
+                <AdminNotifications />
               </AdminLayout>
             </AdminAuthGuard>
           }

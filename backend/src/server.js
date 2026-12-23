@@ -2113,6 +2113,172 @@ app.delete('/api/v1/notifications/:id', authenticateToken, async (req, res) => {
   res.json({ success: true, message: 'Notification removed' });
 });
 
+// ─── Admin Notification Center (In-App + Push Broadcasts) ─────────────────
+function sendExpoPushBatch(tokens, title, body, data = {}) {
+  return new Promise((resolve) => {
+    const valid = (tokens || [])
+      .map(t => (typeof t === 'string' ? t.trim() : ''))
+      .filter(t => t.startsWith('ExponentPushToken') || t.startsWith('ExpoPushToken'));
+    if (!valid.length) return resolve({ sent: 0, error: null });
+
+    const messages = valid.map(to => ({
+      to,
+      sound: 'default',
+      title,
+      body,
+      data,
+      priority: 'high',
+      channelId: 'perkfy_rewards',
+      _displayInForeground: true
+    }));
+    const payload = JSON.stringify(messages);
+    const req = https.request({
+      hostname: 'exp.host',
+      path: '/--/api/v2/push/send',
+      method: 'POST',
+      headers: {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload)
+      }
+    }, (resp) => {
+      resp.on('data', () => {});
+      resp.on('end', () => resolve({ sent: resp.statusCode < 400 ? valid.length : 0, status: resp.statusCode }));
+    });
+    req.on('error', (err) => resolve({ sent: 0, error: err.message }));
+    req.write(payload);
+    req.end();
+  });
+}
+
+app.get('/api/v1/admin/notifications', authenticateAdmin, async (req, res) => {
+  try {
+    const [statsRes, historyRes] = await Promise.all([
+      pg.query(`
+        SELECT
+          (SELECT COUNT(*)::int FROM users WHERE status = 'active') AS active_users,
+          (SELECT COUNT(DISTINCT user_id)::int FROM user_push_tokens) AS push_enabled_users
+      `),
+      pg.query(`
+        SELECT
+          title,
+          message,
+          type,
+          COUNT(*)::int AS recipient_count,
+          MAX(created_at) AS sent_at
+        FROM notifications
+        GROUP BY title, message, type
+        ORDER BY MAX(created_at) DESC
+        LIMIT 25
+      `)
+    ]);
+    const stats = statsRes.rows[0] || { active_users: 0, push_enabled_users: 0 };
+    res.json({
+      success: true,
+      stats,
+      history: historyRes.rows || []
+    });
+  } catch (err) {
+    console.error('[AdminNotifications] Fetch error:', err.message);
+    res.status(500).json({ success: false, message: 'Failed to load notification history' });
+  }
+});
+
+app.post('/api/v1/admin/notifications/send', authenticateAdmin, async (req, res) => {
+  try {
+    const {
+      title,
+      message,
+      type = 'info',
+      target = 'all',
+      recipients_input = '',
+      send_in_app = true,
+      send_push = true
+    } = req.body || {};
+
+    const cleanTitle = String(title || '').trim();
+    const cleanMessage = String(message || '').trim();
+    const cleanType = ['info', 'success', 'warning', 'alert'].includes(type) ? type : 'info';
+
+    if (!cleanTitle || !cleanMessage) {
+      return res.status(400).json({ success: false, message: 'Title and message are required.' });
+    }
+    if (!send_in_app && !send_push) {
+      return res.status(400).json({ success: false, message: 'Select at least one delivery channel (In-App or Push).' });
+    }
+
+    let userRows = [];
+    if (target === 'specific') {
+      const tokens = String(recipients_input || '')
+        .split(/[\n,;]+/)
+        .map(s => s.trim().toLowerCase())
+        .filter(Boolean);
+      if (!tokens.length) {
+        return res.status(400).json({ success: false, message: 'Enter at least one user email or user ID.' });
+      }
+      const uRes = await pg.query(
+        'SELECT id, email FROM users WHERE LOWER(email) = ANY($1) OR LOWER(id) = ANY($1)',
+        [tokens]
+      );
+      userRows = uRes.rows;
+    } else {
+      const uRes = await pg.query("SELECT id, email FROM users WHERE status = 'active'");
+      userRows = uRes.rows;
+    }
+
+    if (!userRows.length) {
+      return res.status(404).json({ success: false, message: 'No matching active users found.' });
+    }
+
+    const userIds = userRows.map(u => u.id);
+    let inAppCount = 0;
+
+    if (send_in_app) {
+      const nowBase = Date.now();
+      const notifIds = userIds.map((_, idx) => `notif_adm_${nowBase}_${idx}`);
+      await pg.query(
+        `INSERT INTO notifications (id, user_id, title, message, type, is_read, created_at)
+         SELECT unnest($1::text[]), unnest($2::text[]), $3, $4, $5, false, NOW()`,
+        [notifIds, userIds, cleanTitle, cleanMessage, cleanType]
+      );
+      inAppCount = userIds.length;
+    }
+
+    let pushSentCount = 0;
+    if (send_push) {
+      const tokRes = await pg.query(
+        'SELECT DISTINCT token FROM user_push_tokens WHERE user_id = ANY($1)',
+        [userIds]
+      );
+      const allTokens = tokRes.rows.map(r => r.token).filter(Boolean);
+      for (let i = 0; i < allTokens.length; i += 100) {
+        const chunk = allTokens.slice(i, i + 100);
+        const batchRes = await sendExpoPushBatch(chunk, cleanTitle, cleanMessage, { type: cleanType });
+        pushSentCount += batchRes.sent || 0;
+      }
+    }
+
+    const auditEntry = logAdminAction(
+      req.user,
+      'ADMIN_NOTIFICATION_SENT',
+      target === 'specific' ? `${userIds.length} user(s)` : 'All Active Users',
+      `Title: "${cleanTitle}" | In-App: ${inAppCount} | Push: ${pushSentCount}`
+    );
+    pgInsertAuditLog(auditEntry).catch(() => {});
+
+    res.json({
+      success: true,
+      in_app_count: inAppCount,
+      push_sent_count: pushSentCount,
+      target_count: userIds.length,
+      message: `Sent to ${userIds.length} user(s) (In-App: ${inAppCount}, Push: ${pushSentCount})`
+    });
+  } catch (err) {
+    console.error('[AdminNotifications] Send error:', err.message);
+    res.status(500).json({ success: false, message: 'Failed to send notification: ' + err.message });
+  }
+});
+
 // Change Password Endpoint (Authenticated User)
 app.post('/api/v1/auth/change-password', authenticateToken, async (req, res) => {
   const { currentPassword, newPassword } = req.body;

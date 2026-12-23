@@ -19,7 +19,8 @@ import {
   Dices,
   Tv,
   UserPlus,
-  Award
+  Award,
+  Bell
 } from 'lucide-react';
 
 export default function AdminLayout({ children }) {
@@ -64,6 +65,7 @@ export default function AdminLayout({ children }) {
     { to: '/admin/dice', label: 'Dice Game Engine', icon: Dices },
     { to: '/admin/mystery-box', label: 'Mystery Box Engine', icon: Sparkles },
     { to: '/admin/guidelines', label: 'App Guidelines & Video', icon: Tv },
+    { to: '/admin/notifications', label: 'Notifications Center', icon: Bell },
     { to: '/admin/activities', label: 'User Activities', icon: Activity },
     { to: '/admin/audit-logs', label: 'Security & Audit', icon: ShieldCheck },
   ];
@@ -80,6 +82,7 @@ export default function AdminLayout({ children }) {
     if (p.includes('dice')) return 'Dice Game Engine & Probabilities';
     if (p.includes('mystery-box')) return 'Mystery Box Probabilities & Daily Settings';
     if (p.includes('guidelines')) return 'App Guidelines & Tutorial Video Configuration';
+    if (p.includes('notifications')) return 'Notifications Center (In-App & Push)';
     if (p.includes('activities')) return 'User Activities Ledger';
     if (p.includes('audit-logs')) return 'Admin Audit Logs & Security';
     return 'Dashboard Overview';
