@@ -2244,17 +2244,31 @@ app.post('/api/v1/admin/notifications/send', authenticateAdmin, async (req, res)
       inAppCount = userIds.length;
     }
 
-    let pushSentCount = 0;
+    let pushQueuedCount = 0;
     if (send_push) {
       const tokRes = await pg.query(
         'SELECT DISTINCT token FROM user_push_tokens WHERE user_id = ANY($1)',
         [userIds]
       );
       const allTokens = tokRes.rows.map(r => r.token).filter(Boolean);
-      for (let i = 0; i < allTokens.length; i += 100) {
-        const chunk = allTokens.slice(i, i + 100);
-        const batchRes = await sendExpoPushBatch(chunk, cleanTitle, cleanMessage, { type: cleanType });
-        pushSentCount += batchRes.sent || 0;
+      pushQueuedCount = allTokens.length;
+      if (allTokens.length > 0) {
+        // Dispatch Expo push chunks in parallel background batches so nginx never times out at 60s
+        setImmediate(async () => {
+          let sent = 0;
+          const chunks = [];
+          for (let i = 0; i < allTokens.length; i += 100) {
+            chunks.push(allTokens.slice(i, i + 100));
+          }
+          for (let i = 0; i < chunks.length; i += 8) {
+            const batch = chunks.slice(i, i + 8);
+            const results = await Promise.all(
+              batch.map(chunk => sendExpoPushBatch(chunk, cleanTitle, cleanMessage, { type: cleanType }))
+            );
+            sent += results.reduce((s, r) => s + (r.sent || 0), 0);
+          }
+          console.log(`[AdminNotifications] Background push complete: ${sent}/${allTokens.length} sent for "${cleanTitle}"`);
+        });
       }
     }
 
@@ -2262,16 +2276,16 @@ app.post('/api/v1/admin/notifications/send', authenticateAdmin, async (req, res)
       req.user,
       'ADMIN_NOTIFICATION_SENT',
       target === 'specific' ? `${userIds.length} user(s)` : 'All Active Users',
-      `Title: "${cleanTitle}" | In-App: ${inAppCount} | Push: ${pushSentCount}`
+      `Title: "${cleanTitle}" | In-App: ${inAppCount} | Push queued: ${pushQueuedCount}`
     );
     pgInsertAuditLog(auditEntry).catch(() => {});
 
     res.json({
       success: true,
       in_app_count: inAppCount,
-      push_sent_count: pushSentCount,
+      push_sent_count: pushQueuedCount,
       target_count: userIds.length,
-      message: `Sent to ${userIds.length} user(s) (In-App: ${inAppCount}, Push: ${pushSentCount})`
+      message: `Sent to ${userIds.length} user(s) (In-App: ${inAppCount}, Push queued: ${pushQueuedCount})`
     });
   } catch (err) {
     console.error('[AdminNotifications] Send error:', err.message);
