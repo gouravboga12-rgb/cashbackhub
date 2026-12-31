@@ -572,6 +572,23 @@ export default function LoginScreen() {
                     <Text style={styles.primaryBtnText}>Create Account (+100 Pts)</Text>
                   )}
                 </TouchableOpacity>
+
+                <View style={styles.dividerRow}>
+                  <View style={styles.dividerLine} />
+                  <Text style={styles.dividerText}>or sign up with</Text>
+                  <View style={styles.dividerLine} />
+                </View>
+
+                {/* Google Sign-Up Button */}
+                <TouchableOpacity
+                  onPress={handleGoogleSignIn}
+                  disabled={loading}
+                  style={styles.googleBtn}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.googleG}>G</Text>
+                  <Text style={styles.googleBtnText}>Sign up with Google</Text>
+                </TouchableOpacity>
               </>
             ) : (
               // OTP VERIFICATION STEP
