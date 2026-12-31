@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   View,
   Text,
@@ -10,7 +10,9 @@ import {
   Linking,
   ActivityIndicator,
   ScrollView,
+  AppState,
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import { Megaphone, ExternalLink, X, Send } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import api from '../services/api';
@@ -18,9 +20,10 @@ import { showInAppNotification } from '../services/notificationService';
 
 interface HomeBannerSlotProps {
   user?: any;
+  refreshTrigger?: number;
 }
 
-export default function HomeBannerSlot({ user }: HomeBannerSlotProps) {
+export default function HomeBannerSlot({ user, refreshTrigger = 0 }: HomeBannerSlotProps) {
   const [banners, setBanners] = useState<any[]>([]);
   const [config, setConfig] = useState({
     enabled: true,
@@ -43,12 +46,9 @@ export default function HomeBannerSlot({ user }: HomeBannerSlotProps) {
   const [submitting, setSubmitting] = useState(false);
 
   const trackedImpressions = useRef<Set<string>>(new Set());
+  const phaseStartedAtRef = useRef<number>(Date.now());
 
-  useEffect(() => {
-    fetchActiveBanners();
-  }, []);
-
-  const fetchActiveBanners = async () => {
+  const fetchActiveBanners = useCallback(async () => {
     try {
       const res = await api.get('/ads/banners/active');
       if (res.data?.success) {
@@ -56,44 +56,75 @@ export default function HomeBannerSlot({ user }: HomeBannerSlotProps) {
         if (res.data.config) setConfig((prev) => ({ ...prev, ...res.data.config }));
       }
     } catch (e) {}
-  };
+  }, []);
 
-  // Cycle between 1-min Advertise card and 5-10 rotating custom banners
+  useFocusEffect(
+    useCallback(() => {
+      fetchActiveBanners();
+    }, [fetchActiveBanners])
+  );
+
   useEffect(() => {
-    if (!config.enabled) return;
+    fetchActiveBanners();
+  }, [refreshTrigger, fetchActiveBanners]);
 
-    if (mode === 'advertise') {
-      if (banners.length === 0) return;
-      const t = setTimeout(() => {
-        setShownInCycle(0);
-        setMode('banners');
-      }, config.advertise_seconds * 1000);
-      return () => clearTimeout(t);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        fetchActiveBanners();
+      }
+    });
+    return () => sub.remove();
+  }, [fetchActiveBanners]);
+
+  // Poll every 30s if no banners loaded yet so newly published Admin banners appear without restart
+  useEffect(() => {
+    if (!config.enabled || banners.length > 0) return;
+    const poll = setInterval(() => {
+      fetchActiveBanners();
+    }, 30000);
+    return () => clearInterval(poll);
+  }, [config.enabled, banners.length, fetchActiveBanners]);
+
+  // Wall-clock cycle between Advertise card and rotating custom banners
+  useEffect(() => {
+    if (!config.enabled || banners.length === 0) {
+      if (mode !== 'advertise') setMode('advertise');
+      return;
     }
 
     if (mode === 'banners') {
-      if (banners.length === 0) {
-        setMode('advertise');
-        return;
-      }
       const current = banners[bannerIndex % banners.length];
       if (current?.id && !trackedImpressions.current.has(current.id)) {
         trackedImpressions.current.add(current.id);
         api.post(`/ads/banners/${current.id}/track`, { event: 'impression' }).catch(() => {});
       }
-
-      const t = setTimeout(() => {
-        const nextCount = shownInCycle + 1;
-        if (nextCount >= config.banners_per_cycle) {
-          setMode('advertise');
-          setShownInCycle(0);
-        } else {
-          setShownInCycle(nextCount);
-          setBannerIndex((prev) => (prev + 1) % banners.length);
-        }
-      }, config.rotation_seconds * 1000);
-      return () => clearTimeout(t);
     }
+
+    const tick = setInterval(() => {
+      const elapsedSec = (Date.now() - phaseStartedAtRef.current) / 1000;
+      if (mode === 'advertise') {
+        if (elapsedSec >= config.advertise_seconds) {
+          phaseStartedAtRef.current = Date.now();
+          setShownInCycle(0);
+          setMode('banners');
+        }
+      } else {
+        if (elapsedSec >= config.rotation_seconds) {
+          phaseStartedAtRef.current = Date.now();
+          const nextCount = shownInCycle + 1;
+          if (nextCount >= config.banners_per_cycle) {
+            setMode('advertise');
+            setShownInCycle(0);
+          } else {
+            setShownInCycle(nextCount);
+            setBannerIndex((prev) => (prev + 1) % banners.length);
+          }
+        }
+      }
+    }, 1000);
+
+    return () => clearInterval(tick);
   }, [mode, bannerIndex, shownInCycle, banners, config]);
 
   const handleBannerPress = (banner: any) => {

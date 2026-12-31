@@ -72,6 +72,7 @@ export default function DashboardScreen({ navigation }: any) {
   const [mathQuizProgress, setMathQuizProgress] = useState({ played: 0, limit: 10, timerSec: 15 });
   const [showReferralModal, setShowReferralModal] = useState(false);
   const [popupAlert, setPopupAlert] = useState<any>(null);
+  const [bannerRefreshKey, setBannerRefreshKey] = useState(0);
   const [platformRatio, setPlatformRatio] = useState<number>(10);
   const [guidelinesExpanded, setGuidelinesExpanded] = useState(false);
   const [platformSettings, setPlatformSettings] = useState<any>({
@@ -186,7 +187,7 @@ export default function DashboardScreen({ navigation }: any) {
         setPlatformSettings((prev: any) => ({ ...prev, ...ps }));
         if (ps.points_to_rupee_ratio) setPlatformRatio(Number(ps.points_to_rupee_ratio));
         if (ps.attendance_reward_points) setAttendanceRewardPts(Number(ps.attendance_reward_points));
-        if (ps.popup_alert?.active && ps.popup_alert?.id) {
+        if ((ps.popup_alert?.enabled || ps.popup_alert?.active) && ps.popup_alert?.id) {
           const dismissedId = await AsyncStorage.getItem('dismissed_popup_id').catch(() => null);
           if (dismissedId !== ps.popup_alert.id) {
             setPopupAlert(ps.popup_alert);
@@ -201,6 +202,7 @@ export default function DashboardScreen({ navigation }: any) {
   const onRefresh = async () => {
     setRefreshing(true);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setBannerRefreshKey((k) => k + 1);
     await refreshWallet();
     await fetchDashboardData();
     setRefreshing(false);
@@ -797,7 +799,7 @@ export default function DashboardScreen({ navigation }: any) {
         <SocialConnect user={user} refreshWallet={refreshWallet} />
 
         {/* Home Banner Ad Slot (1-min Advertise card -> 5-10 Rotating Banners) */}
-        <HomeBannerSlot user={user} />
+        <HomeBannerSlot user={user} refreshTrigger={bannerRefreshKey} />
 
         {/* 7. Play Dice Promo Banner Card - 1:1 with Web */}
         <LinearGradient

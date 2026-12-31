@@ -1690,11 +1690,27 @@ app.get('/api/v1/auth/me', authenticateToken, async (req, res) => {
   try { db = await syncFromSupabase(); } catch (e) { db = readDb(); }
   let user = db.users.find(u => u.id === req.user.id);
 
+  // If user not in in-memory cache, query PostgreSQL directly so referral_code is never lost
+  if (!user && pg && pg.query) {
+    try {
+      const pgRes = await pg.query(
+        'SELECT id, name, email, mobile, avatar, role, referral_code FROM users WHERE id = $1 LIMIT 1',
+        [req.user.id]
+      );
+      if (pgRes.rows && pgRes.rows[0]) {
+        user = pgRes.rows[0];
+      }
+    } catch (e) {}
+  }
+
   // Auto-backfill referral code for existing users that don't have one
   if (user && !user.referral_code) {
     const existingCodes = db.users.map(u => u.referral_code).filter(Boolean);
     user.referral_code = generateUniqueReferralCode(existingCodes);
     await writeDb(db);
+    if (pg && pg.query) {
+      try { await pg.query('UPDATE users SET referral_code = $1 WHERE id = $2', [user.referral_code, user.id]); } catch (e) {}
+    }
     if (supabase) {
       try { await supabase.from('users').update({ referral_code: user.referral_code }).eq('id', user.id); } catch (e) {}
     }
@@ -1786,7 +1802,7 @@ function sendExpoPushNotification(pushToken, title, body, data = {}) {
       body: body,
       data: data,
       priority: 'high',
-      channelId: 'perkfy_rewards',
+      channelId: 'perkfy_rewards_v2',
       _displayInForeground: true
     });
 
@@ -2150,7 +2166,7 @@ function sendExpoPushBatch(tokens, title, body, data = {}) {
       body,
       data,
       priority: 'high',
-      channelId: 'perkfy_rewards',
+      channelId: 'perkfy_rewards_v2',
       _displayInForeground: true
     }));
     const payload = JSON.stringify(messages);
@@ -2211,7 +2227,7 @@ app.get('/api/v1/admin/notifications', authenticateAdmin, async (req, res) => {
 app.post('/api/v1/admin/notifications/clear-popup', authenticateAdmin, async (req, res) => {
   const db = readDb();
   if (!db.platform_settings) db.platform_settings = {};
-  db.platform_settings.popup_alert = { enabled: false, id: '', title: '', message: '', type: 'info' };
+  db.platform_settings.popup_alert = { enabled: false, active: false, id: '', title: '', message: '', type: 'info' };
   await writeDbImmediate(db);
   logAdminAction(req.user, 'CLEAR_POPUP_ALERT', 'Home Pop-up Modal', 'Disabled active Home Pop-up alert');
   res.json({ success: true, message: 'Active Home Pop-up disabled.', popup_alert: db.platform_settings.popup_alert });
@@ -2246,6 +2262,7 @@ app.post('/api/v1/admin/notifications/send', authenticateAdmin, async (req, res)
       if (!db.platform_settings) db.platform_settings = {};
       db.platform_settings.popup_alert = {
         enabled: true,
+        active: true,
         id: `popup_${Date.now()}`,
         title: cleanTitle,
         message: cleanMessage,
@@ -4407,7 +4424,13 @@ app.get('/api/v1/platform-settings', (req, res) => {
       maintenance_message: ps.maintenance_message || 'The app is currently under scheduled maintenance. Ads and rewards will resume shortly. Thank you for your patience!',
       attendance_streak_target_days: ps.attendance_streak_target_days !== undefined ? ps.attendance_streak_target_days : 7,
       attendance_streak_bonus_points: ps.attendance_streak_bonus_points !== undefined ? ps.attendance_streak_bonus_points : 100,
-      popup_alert: ps.popup_alert || { enabled: false, id: '', title: '', message: '', type: 'info' },
+      popup_alert: ps.popup_alert
+        ? {
+            ...ps.popup_alert,
+            enabled: Boolean(ps.popup_alert.enabled || ps.popup_alert.active),
+            active: Boolean(ps.popup_alert.enabled || ps.popup_alert.active)
+          }
+        : { enabled: false, active: false, id: '', title: '', message: '', type: 'info' },
       spin_extra_ad_chances_limit: ps.spin_extra_ad_chances_limit !== undefined ? ps.spin_extra_ad_chances_limit : 5,
       dice_extra_ad_chances_limit: ps.dice_extra_ad_chances_limit !== undefined ? ps.dice_extra_ad_chances_limit : 5,
       math_quiz_settings: ps.math_quiz_settings || { enabled: true, daily_limit: 10, timer_seconds: 15, points_per_correct: 1, max_points_per_round: 20 },
@@ -6708,7 +6731,11 @@ app.get('/api/v1/referrals/summary', authenticateToken, async (req, res) => {
     const userId = req.user.id;
     const rewardPerRef = db.platform_settings?.referral_reward_points !== undefined ? db.platform_settings.referral_reward_points : 100;
 
-    const [refsRes, ptsRes] = await Promise.all([
+    const [userRowRes, refsRes, ptsRes] = await Promise.all([
+      pg.query(
+        `SELECT id, referral_code FROM users WHERE id = $1 LIMIT 1`,
+        [userId]
+      ),
       pg.query(
         `SELECT id, name, email, status, created_at FROM users WHERE referred_by = $1 ORDER BY created_at DESC LIMIT 200`,
         [userId]
@@ -6720,6 +6747,13 @@ app.get('/api/v1/referrals/summary', authenticateToken, async (req, res) => {
         [userId]
       )
     ]);
+
+    let userReferralCode = userRowRes.rows?.[0]?.referral_code || req.user.referral_code || '';
+    if (!userReferralCode) {
+      const existingCodes = (db.users || []).map(u => u.referral_code).filter(Boolean);
+      userReferralCode = generateUniqueReferralCode(existingCodes);
+      await pg.query('UPDATE users SET referral_code = $1 WHERE id = $2', [userReferralCode, userId]).catch(() => {});
+    }
 
     const referredUsers = (refsRes.rows || []).map(r => ({
       id: r.id,
@@ -6734,7 +6768,7 @@ app.get('/api/v1/referrals/summary', authenticateToken, async (req, res) => {
 
     res.json({
       success: true,
-      referral_code: req.user.referral_code || 'PERKFY100',
+      referral_code: userReferralCode,
       reward_per_referral: rewardPerRef,
       total_referred_count: totalReferredCount,
       unlocked_count: unlockedCount,

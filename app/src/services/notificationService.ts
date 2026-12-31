@@ -14,7 +14,8 @@ Notifications.setNotificationHandler({
   }),
 });
 
-export const CHANNEL_ID = 'perkfy_rewards';
+export const CHANNEL_ID = 'perkfy_rewards_v2';
+export const LEGACY_CHANNEL_ID = 'perkfy_rewards';
 export const EAS_PROJECT_ID = '2c1cb697-cfe5-4fd4-b9c8-39a0a8b8c385';
 
 // Initialize Notification Channels with high priority and audible chime
@@ -22,6 +23,17 @@ export async function setupNotificationChannels() {
   if (Platform.OS === 'android') {
     await Notifications.setNotificationChannelAsync(CHANNEL_ID, {
       name: 'Perkfy Rewards & Alerts',
+      importance: Notifications.AndroidImportance.MAX,
+      vibrationPattern: [0, 250, 250, 250],
+      lightColor: '#7C3AED',
+      sound: 'alert_chime.wav',
+      enableVibrate: true,
+      enableLights: true,
+      showBadge: true,
+    });
+
+    await Notifications.setNotificationChannelAsync(LEGACY_CHANNEL_ID, {
+      name: 'Perkfy Alerts',
       importance: Notifications.AndroidImportance.MAX,
       vibrationPattern: [0, 250, 250, 250],
       lightColor: '#7C3AED',
