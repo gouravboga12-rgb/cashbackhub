@@ -39,6 +39,8 @@ export default function AdminSpinWheel() {
   const [savingWithdrawalLimit, setSavingWithdrawalLimit] = useState(false);
   const [adStrategy, setAdStrategy] = useState('ADMOB_ONLY');
   const [activityCooldownSeconds, setActivityCooldownSeconds] = useState(15);
+  const [spinExtraAdLimit, setSpinExtraAdLimit] = useState(5);
+  const [diceExtraAdLimit, setDiceExtraAdLimit] = useState(5);
   const [savingAdStrategy, setSavingAdStrategy] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
   const [simResults, setSimResults] = useState(null);
@@ -98,6 +100,12 @@ export default function AdminSpinWheel() {
           setActivityCooldownSeconds(res.data.activity_cooldown_seconds);
         } else if (res.data.platform_settings?.activity_cooldown_seconds !== undefined) {
           setActivityCooldownSeconds(res.data.platform_settings.activity_cooldown_seconds);
+        }
+        if (res.data.platform_settings?.spin_extra_ad_chances_limit !== undefined) {
+          setSpinExtraAdLimit(res.data.platform_settings.spin_extra_ad_chances_limit);
+        }
+        if (res.data.platform_settings?.dice_extra_ad_chances_limit !== undefined) {
+          setDiceExtraAdLimit(res.data.platform_settings.dice_extra_ad_chances_limit);
         }
       }
     } catch (err) {
@@ -417,9 +425,13 @@ export default function AdminSpinWheel() {
     try {
       setSavingAdStrategy(true);
       const parsedCooldown = Math.max(0, Math.min(300, parseInt(activityCooldownSeconds, 10) || 0));
+      const parsedSpinExtra = Math.max(0, Math.min(50, parseInt(spinExtraAdLimit, 10) || 0));
+      const parsedDiceExtra = Math.max(0, Math.min(50, parseInt(diceExtraAdLimit, 10) || 0));
       const payload = {
         ad_strategy: adStrategy,
-        activity_cooldown_seconds: parsedCooldown
+        activity_cooldown_seconds: parsedCooldown,
+        spin_extra_ad_chances_limit: parsedSpinExtra,
+        dice_extra_ad_chances_limit: parsedDiceExtra
       };
       let responseData = null;
       try {
@@ -1235,6 +1247,53 @@ export default function AdminSpinWheel() {
               }}
             />
             <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#64748B' }}>sec</span>
+          </div>
+        </div>
+
+        {/* Extra Ad Chances Limits */}
+        <div style={{
+          marginTop: '12px',
+          padding: '12px 14px',
+          borderRadius: '12px',
+          border: '1px solid #E2E8F0',
+          background: '#F8FAFC',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '14px',
+          flexWrap: 'wrap'
+        }}>
+          <div>
+            <div style={{ fontSize: '0.86rem', fontWeight: 700, color: '#0F172A' }}>
+              Extra Chances via Rewarded Video (Daily Cap)
+            </div>
+            <div style={{ fontSize: '0.75rem', color: '#64748B' }}>
+              Max extra Spin & Dice chances users can unlock per day by watching video ads (0 disables).
+            </div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#475569' }}>
+              Spin:
+              <input
+                type="number"
+                min={0}
+                max={50}
+                value={spinExtraAdLimit}
+                onChange={(e) => setSpinExtraAdLimit(e.target.value)}
+                style={{ width: '64px', marginLeft: '6px', padding: '6px', borderRadius: '8px', border: '1.5px solid #CBD5E1', textAlign: 'center', fontWeight: 700 }}
+              />
+            </label>
+            <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#475569' }}>
+              Dice:
+              <input
+                type="number"
+                min={0}
+                max={50}
+                value={diceExtraAdLimit}
+                onChange={(e) => setDiceExtraAdLimit(e.target.value)}
+                style={{ width: '64px', marginLeft: '6px', padding: '6px', borderRadius: '8px', border: '1.5px solid #CBD5E1', textAlign: 'center', fontWeight: 700 }}
+              />
+            </label>
           </div>
         </div>
       </div>

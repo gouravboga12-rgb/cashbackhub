@@ -48,6 +48,8 @@ export default function AdminNotifications() {
   const [message, setMessage] = useState('');
   const [sendInApp, setSendInApp] = useState(true);
   const [sendPush, setSendPush] = useState(true);
+  const [sendPopup, setSendPopup] = useState(false);
+  const [activePopup, setActivePopup] = useState({ enabled: false, title: '', message: '' });
 
   const [toast, setToast] = useState({ text: '', kind: 'success' });
 
@@ -63,6 +65,7 @@ export default function AdminNotifications() {
       if (res.data?.success) {
         setStats(res.data.stats || { active_users: 0, push_enabled_users: 0 });
         setHistory(res.data.history || []);
+        if (res.data.popup_alert) setActivePopup(res.data.popup_alert);
       }
     } catch (err) {
       showToast('Failed to load notification history', 'error');
@@ -81,8 +84,8 @@ export default function AdminNotifications() {
       showToast('Please enter both a title and a message.', 'error');
       return;
     }
-    if (!sendInApp && !sendPush) {
-      showToast('Select at least one channel (In-App or Push).', 'error');
+    if (!sendInApp && !sendPush && !sendPopup) {
+      showToast('Select at least one channel (In-App, Push, or Pop-up).', 'error');
       return;
     }
     if (target === 'specific' && !recipientsInput.trim()) {
@@ -105,7 +108,8 @@ export default function AdminNotifications() {
         target,
         recipients_input: recipientsInput,
         send_in_app: sendInApp,
-        send_push: sendPush
+        send_push: sendPush,
+        send_popup: sendPopup
       });
       if (res.data?.success) {
         showToast(res.data.message || 'Notification sent!', 'success');
@@ -287,7 +291,30 @@ export default function AdminNotifications() {
             <input type="checkbox" checked={sendPush} onChange={(e) => setSendPush(e.target.checked)} />
             <span>Send Mobile Push Pop-up (Expo Push)</span>
           </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', fontWeight: 700, color: '#7C3AED', cursor: 'pointer' }}>
+            <input type="checkbox" checked={sendPopup} onChange={(e) => setSendPopup(e.target.checked)} />
+            <span>Show as Home Pop-up Modal on App Open</span>
+          </label>
         </div>
+
+        {activePopup?.enabled && (
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', padding: '12px 14px', borderRadius: '10px', background: '#FEF3C7', border: '1px solid #F59E0B' }}>
+            <div style={{ fontSize: '13px', color: '#92400E' }}>
+              <strong>Active App Pop-up:</strong> {activePopup.title}
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                await adminApi.post('/admin/notifications/clear-popup');
+                setActivePopup({ enabled: false, title: '', message: '' });
+                showToast('Active Home Pop-up disabled.');
+              }}
+              style={{ padding: '6px 12px', borderRadius: '8px', border: 'none', background: '#D97706', color: '#FFFFFF', fontWeight: 700, fontSize: '12px', cursor: 'pointer' }}
+            >
+              Disable Active Pop-up
+            </button>
+          </div>
+        )}
 
         <div>
           <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#475569', marginBottom: '6px' }}>Title</label>

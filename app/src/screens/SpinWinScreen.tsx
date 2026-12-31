@@ -36,6 +36,7 @@ export default function SpinWinScreen({ navigation, route }: any) {
   const [spinsAvailable, setSpinsAvailable] = useState(10);
   const [dailyLimit, setDailyLimit] = useState(10);
   const [costPerSpin, setCostPerSpin] = useState(10);
+  const [unlockingExtra, setUnlockingExtra] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
@@ -113,6 +114,28 @@ export default function SpinWinScreen({ navigation, route }: any) {
     }
   };
 
+  const handleUnlockExtraSpin = async () => {
+    if (unlockingExtra) return;
+    setUnlockingExtra(true);
+    try {
+      const adEarned = await showRewardedAd();
+      if (!adEarned) {
+        setUnlockingExtra(false);
+        return;
+      }
+      const res = await api.post('/spin/unlock-extra');
+      if (res.data?.success) {
+        setSpinsAvailable((prev) => prev + 1);
+        setDailyLimit((prev) => prev + 1);
+        showInAppNotification('Extra Spin Unlocked! 🎡', res.data.message || '+1 Extra Spin Chance Unlocked!');
+      }
+    } catch (err: any) {
+      showInAppNotification('Notice', err.response?.data?.message || 'Extra spin limit reached for today.', 'info');
+    } finally {
+      setUnlockingExtra(false);
+    }
+  };
+
   const availablePoints = wallet?.available_points ?? 0;
 
   return (
@@ -162,6 +185,17 @@ export default function SpinWinScreen({ navigation, route }: any) {
             onClaim={handleClaimReward}
             onNavigateToAds={() => navigation.navigate('PlayDice')}
           />
+          {spinsAvailable <= 0 && (
+            <TouchableOpacity
+              onPress={handleUnlockExtraSpin}
+              disabled={unlockingExtra}
+              style={styles.extraBtn}
+            >
+              <Text style={styles.extraBtnText}>
+                {unlockingExtra ? 'Loading Video Ad...' : '🎬 Watch Video Ad for +1 Extra Spin'}
+              </Text>
+            </TouchableOpacity>
+          )}
         </View>
       </ScrollView>
     </View>
@@ -268,5 +302,19 @@ const styles = StyleSheet.create({
         elevation: 4,
       },
     }),
+  },
+  extraBtn: {
+    marginTop: 14,
+    backgroundColor: '#16A34A',
+    paddingVertical: 12,
+    paddingHorizontal: 18,
+    borderRadius: 14,
+    alignItems: 'center',
+    width: '100%',
+  },
+  extraBtnText: {
+    color: '#FFFFFF',
+    fontWeight: '800',
+    fontSize: 13.5,
   },
 });

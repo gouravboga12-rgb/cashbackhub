@@ -11,7 +11,9 @@ import {
   Platform,
   Alert,
   Linking,
+  Modal,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect } from '@react-navigation/native';
 import {
   Wallet as WalletIcon,
@@ -33,6 +35,9 @@ import {
   Tv,
   Play,
   ExternalLink,
+  Calculator,
+  Flame,
+  X,
 } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
@@ -41,6 +46,8 @@ import AttendanceModal from '../components/AttendanceModal';
 import CompleteProfileModal from '../components/CompleteProfileModal';
 import SpinWheel from '../components/SpinWheel';
 import SocialConnect from '../components/SocialConnect';
+import ReferralDetailsModal from '../components/ReferralDetailsModal';
+import HomeBannerSlot from '../components/HomeBannerSlot';
 import api from '../services/api';
 import { showInAppNotification } from '../services/notificationService';
 import { showRewardedAd, showPostLoginAd } from '../services/adService';
@@ -61,6 +68,10 @@ export default function DashboardScreen({ navigation }: any) {
   const [spinSlices, setSpinSlices] = useState<any[]>([]);
   const [costPerSpin, setCostPerSpin] = useState(10);
   const [diceProgress, setDiceProgress] = useState({ completed: 0, limit: 10 });
+  const [streakInfo, setStreakInfo] = useState({ current: 0, target: 7, bonus: 100 });
+  const [mathQuizProgress, setMathQuizProgress] = useState({ played: 0, limit: 10, timerSec: 15 });
+  const [showReferralModal, setShowReferralModal] = useState(false);
+  const [popupAlert, setPopupAlert] = useState<any>(null);
   const [platformRatio, setPlatformRatio] = useState<number>(10);
   const [guidelinesExpanded, setGuidelinesExpanded] = useState(false);
   const [platformSettings, setPlatformSettings] = useState<any>({
@@ -99,12 +110,13 @@ export default function DashboardScreen({ navigation }: any) {
 
   const fetchDashboardData = async () => {
     try {
-      const [attRes, diceRes, spinRes, settingsRes, mbRes] = await Promise.all([
+      const [attRes, diceRes, spinRes, settingsRes, mbRes, mqRes] = await Promise.all([
         api.get('/attendance/today').catch(() => ({ data: {} })),
         api.get('/dice').catch(() => ({ data: {} })),
         api.get('/spin/config').catch(() => ({ data: {} })),
         api.get('/platform-settings').catch(() => ({ data: {} })),
         api.get('/mystery-box').catch(() => ({ data: {} })),
+        api.get('/math-quiz/status').catch(() => ({ data: {} })),
       ]);
 
       let isAttDone = false;
@@ -118,6 +130,19 @@ export default function DashboardScreen({ navigation }: any) {
         if (typeof attRes.data.reward_points === 'number') {
           setAttendanceRewardPts(attRes.data.reward_points);
         }
+        setStreakInfo({
+          current: attRes.data.current_streak ?? 0,
+          target: attRes.data.streak_target_days ?? 7,
+          bonus: attRes.data.streak_bonus_points ?? 100,
+        });
+      }
+
+      if (mqRes.data?.success) {
+        setMathQuizProgress({
+          played: mqRes.data.rounds_played_today ?? 0,
+          limit: mqRes.data.daily_limit ?? 10,
+          timerSec: mqRes.data.timer_seconds ?? 15,
+        });
       }
 
       // Auto-prompt attendance only after the post-login ad window (6.5s) if user explicitly hasn't claimed yet
@@ -161,6 +186,12 @@ export default function DashboardScreen({ navigation }: any) {
         setPlatformSettings((prev: any) => ({ ...prev, ...ps }));
         if (ps.points_to_rupee_ratio) setPlatformRatio(Number(ps.points_to_rupee_ratio));
         if (ps.attendance_reward_points) setAttendanceRewardPts(Number(ps.attendance_reward_points));
+        if (ps.popup_alert?.active && ps.popup_alert?.id) {
+          const dismissedId = await AsyncStorage.getItem('dismissed_popup_id').catch(() => null);
+          if (dismissedId !== ps.popup_alert.id) {
+            setPopupAlert(ps.popup_alert);
+          }
+        }
       }
     } catch (e) {
       console.warn('Dashboard sync fallback');
@@ -413,6 +444,12 @@ export default function DashboardScreen({ navigation }: any) {
                   <Text style={styles.activityDesc}>
                     Mark attendance and earn {attendanceRewardPts} points
                   </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 }}>
+                    <Flame size={13} color="#EA580C" />
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#EA580C' }}>
+                      Streak: {streakInfo.current}/{streakInfo.target} days • Bonus +{streakInfo.bonus} pts
+                    </Text>
+                  </View>
                 </View>
               </View>
 
@@ -438,6 +475,32 @@ export default function DashboardScreen({ navigation }: any) {
                 ) : (
                   <Text style={styles.activityBtnTextGreen}>+{attendanceRewardPts} Check In</Text>
                 )}
+              </TouchableOpacity>
+            </View>
+
+            {/* Math Quiz Blitz Item */}
+            <View style={styles.activityRow}>
+              <View style={styles.activityLeft}>
+                <LinearGradient
+                  colors={['#0F766E', '#14B8A6']}
+                  style={styles.activityIconBox}
+                >
+                  <Calculator color="#FFFFFF" size={24} />
+                </LinearGradient>
+                <View style={styles.activityDetails}>
+                  <Text style={styles.activityTitle}>Math Quiz Blitz</Text>
+                  <Text style={styles.activityDesc}>
+                    {Math.max(0, mathQuizProgress.limit - mathQuizProgress.played)}/{mathQuizProgress.limit} rounds left • {mathQuizProgress.timerSec}s/round
+                  </Text>
+                </View>
+              </View>
+
+              <TouchableOpacity
+                onPress={() => navigation.navigate('MathQuiz')}
+                activeOpacity={0.85}
+                style={[styles.activityActionBtn, styles.activityActionBtnViolet]}
+              >
+                <Text style={styles.activityBtnTextViolet}>Play Quiz</Text>
               </TouchableOpacity>
             </View>
 
@@ -536,7 +599,11 @@ export default function DashboardScreen({ navigation }: any) {
 
             {/* Refer & Earn Item */}
             <View style={[styles.activityRow, { borderBottomWidth: 0 }]}>
-              <View style={styles.activityLeft}>
+              <TouchableOpacity
+                onPress={() => setShowReferralModal(true)}
+                activeOpacity={0.8}
+                style={styles.activityLeft}
+              >
                 <LinearGradient
                   colors={['#10B981', '#059669']}
                   style={styles.activityIconBox}
@@ -544,19 +611,19 @@ export default function DashboardScreen({ navigation }: any) {
                   <Users color="#FFFFFF" size={24} />
                 </LinearGradient>
                 <View style={styles.activityDetails}>
-                  <Text style={styles.activityTitle}>Refer & Earn (+100 Pts)</Text>
+                  <Text style={styles.activityTitle}>Refer & Earn (+{platformSettings.referral_reward_points || 100} Pts)</Text>
                   <Text style={styles.activityDesc}>
-                    Invite friends and earn 100 points per refer
+                    Tap to view referred friends & earnings
                   </Text>
                 </View>
-              </View>
+              </TouchableOpacity>
 
               <TouchableOpacity
-                onPress={handleShareReferral}
+                onPress={() => setShowReferralModal(true)}
                 activeOpacity={0.85}
                 style={[styles.activityActionBtn, styles.activityActionBtnGreen]}
               >
-                <Text style={styles.activityBtnTextGreen}>Invite</Text>
+                <Text style={styles.activityBtnTextGreen}>View / Invite</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -729,6 +796,9 @@ export default function DashboardScreen({ navigation }: any) {
         {/* 6. Social Connect Tasks - 1:1 with Web */}
         <SocialConnect user={user} refreshWallet={refreshWallet} />
 
+        {/* Home Banner Ad Slot (1-min Advertise card -> 5-10 Rotating Banners) */}
+        <HomeBannerSlot user={user} />
+
         {/* 7. Play Dice Promo Banner Card - 1:1 with Web */}
         <LinearGradient
           colors={['#4C1D95', '#5B21B6', '#6D28D9']}
@@ -790,6 +860,60 @@ export default function DashboardScreen({ navigation }: any) {
         }}
         onLogout={logout}
       />
+
+      {/* Referral Summary & Referred Friends Modal */}
+      <ReferralDetailsModal
+        visible={showReferralModal}
+        onClose={() => setShowReferralModal(false)}
+        fallbackCode={user?.referral_code || 'PERKFY100'}
+      />
+
+      {/* Remote Admin Pop-up Announcement Modal */}
+      <Modal
+        visible={Boolean(popupAlert)}
+        transparent
+        animationType="fade"
+        onRequestClose={async () => {
+          if (popupAlert?.id) {
+            await AsyncStorage.setItem('dismissed_popup_id', popupAlert.id).catch(() => {});
+          }
+          setPopupAlert(null);
+        }}
+      >
+        <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.7)', justifyContent: 'center', alignItems: 'center', padding: 20 }}>
+          <View style={{ width: '100%', maxWidth: 380, backgroundColor: '#FFFFFF', borderRadius: 24, padding: 22 }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <Text style={{ fontSize: 18, fontWeight: '900', color: '#1E1B4B', flex: 1 }}>
+                {popupAlert?.title || 'Perkfy Announcement'}
+              </Text>
+              <TouchableOpacity
+                onPress={async () => {
+                  if (popupAlert?.id) {
+                    await AsyncStorage.setItem('dismissed_popup_id', popupAlert.id).catch(() => {});
+                  }
+                  setPopupAlert(null);
+                }}
+              >
+                <X size={20} color="#64748B" />
+              </TouchableOpacity>
+            </View>
+            <Text style={{ fontSize: 14, color: '#334155', lineHeight: 21, marginBottom: 18 }}>
+              {popupAlert?.message || ''}
+            </Text>
+            <TouchableOpacity
+              onPress={async () => {
+                if (popupAlert?.id) {
+                  await AsyncStorage.setItem('dismissed_popup_id', popupAlert.id).catch(() => {});
+                }
+                setPopupAlert(null);
+              }}
+              style={{ backgroundColor: '#5B21B6', paddingVertical: 13, borderRadius: 14, alignItems: 'center' }}
+            >
+              <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14 }}>Got It</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }

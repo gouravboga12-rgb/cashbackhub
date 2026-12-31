@@ -224,7 +224,16 @@ async function syncToPostgres(data) {
         guidelines_text: ps.guidelines_text || '',
         strict_policy_warning: ps.strict_policy_warning || '🚨 Strict Fair Play Policy: 1 Device = 1 Account Only. Using multiple accounts or phone numbers on the same device will lead to permanent account suspension and cancellation of all reward withdrawals.',
         custom_guidelines: Array.isArray(ps.custom_guidelines) ? ps.custom_guidelines : [],
-        admin_alert_emails: Array.isArray(ps.admin_alert_emails) ? ps.admin_alert_emails : ['chvs2026@gmail.com']
+        admin_alert_emails: Array.isArray(ps.admin_alert_emails) ? ps.admin_alert_emails : ['chvs2026@gmail.com'],
+        maintenance_mode: Boolean(ps.maintenance_mode),
+        maintenance_message: ps.maintenance_message || '',
+        attendance_streak_target_days: ps.attendance_streak_target_days !== undefined ? ps.attendance_streak_target_days : 7,
+        attendance_streak_bonus_points: ps.attendance_streak_bonus_points !== undefined ? ps.attendance_streak_bonus_points : 100,
+        popup_alert: ps.popup_alert || { enabled: false, id: '', title: '', message: '', type: 'info' },
+        spin_extra_ad_chances_limit: ps.spin_extra_ad_chances_limit !== undefined ? ps.spin_extra_ad_chances_limit : 5,
+        dice_extra_ad_chances_limit: ps.dice_extra_ad_chances_limit !== undefined ? ps.dice_extra_ad_chances_limit : 5,
+        math_quiz_settings: ps.math_quiz_settings || { enabled: true, daily_limit: 10, timer_seconds: 15, points_per_correct: 1, max_points_per_round: 20 },
+        banner_rotation_settings: ps.banner_rotation_settings || { enabled: true, advertise_seconds: 60, banners_per_cycle: 8, rotation_seconds: 15 }
       };
       await pgUpsertAppConfig('platform_settings_extra', psExtra);
     }
@@ -1487,6 +1496,72 @@ function recordActivity(activity) {
   return act;
 }
 
+async function ensureOptimizedSchema() {
+  if (!pg || !pg.query) return;
+  const statements = [
+    `CREATE TABLE IF NOT EXISTS math_quiz_rounds (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      difficulty TEXT DEFAULT 'easy',
+      correct_count INT DEFAULT 0,
+      attempts_count INT DEFAULT 0,
+      points_earned INT DEFAULT 0,
+      accuracy INT DEFAULT 0,
+      play_date TEXT NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )`,
+    `CREATE TABLE IF NOT EXISTS extra_ad_chances (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      activity_type TEXT NOT NULL,
+      grant_date TEXT NOT NULL,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )`,
+    `CREATE TABLE IF NOT EXISTS ad_inquiries (
+      id TEXT PRIMARY KEY,
+      user_id TEXT,
+      name TEXT NOT NULL,
+      business_name TEXT DEFAULT '',
+      phone TEXT NOT NULL,
+      email TEXT DEFAULT '',
+      budget TEXT DEFAULT '',
+      message TEXT DEFAULT '',
+      status TEXT DEFAULT 'New',
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )`,
+    `CREATE TABLE IF NOT EXISTS custom_banners (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      image_url TEXT NOT NULL,
+      target_url TEXT DEFAULT '',
+      is_active BOOLEAN DEFAULT true,
+      impressions INT DEFAULT 0,
+      clicks INT DEFAULT 0,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_users_email_lower ON users (LOWER(email))`,
+    `CREATE INDEX IF NOT EXISTS idx_users_referral_code ON users (referral_code)`,
+    `CREATE INDEX IF NOT EXISTS idx_users_referred_by ON users (referred_by)`,
+    `CREATE INDEX IF NOT EXISTS idx_wallets_user_id ON wallets (user_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_withdrawals_user_created ON withdrawals (user_id, created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_spin_history_user_created ON spin_history (user_id, created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_ad_completions_user_date ON ad_completions (user_id, completion_date)`,
+    `CREATE INDEX IF NOT EXISTS idx_dice_rolls_user_created ON dice_rolls (user_id, created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_attendance_user_date ON attendance (user_id, check_in_date)`,
+    `CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON notifications (user_id, created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS idx_math_quiz_user_date ON math_quiz_rounds (user_id, play_date)`,
+    `CREATE INDEX IF NOT EXISTS idx_extra_ad_chances_user_date ON extra_ad_chances (user_id, activity_type, grant_date)`
+  ];
+  for (const sql of statements) {
+    try {
+      await pg.query(sql);
+    } catch (e) {
+      console.warn('[DB Schema/Index]', e.message);
+    }
+  }
+  console.log('✅ PostgreSQL tables & performance indexes verified.');
+}
+
 module.exports = {
   readDb,
   getDb,
@@ -1517,6 +1592,7 @@ module.exports = {
   syncToSupabase,
   syncFromPostgres,
   syncToPostgres,
+  ensureOptimizedSchema,
   getISTTimestamp,
   getISTDateString
 };

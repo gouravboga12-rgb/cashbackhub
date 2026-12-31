@@ -17,10 +17,10 @@ export default function ActivityCooldownBanner({ remainingSec, style }: Activity
       </View>
       <View style={styles.textWrap}>
         <Text style={styles.title}>
-          Cooldown Time Running • {remainingSec}s Left
+          Please Wait • {remainingSec}s Remaining
         </Text>
         <Text style={styles.subtitle}>
-          Please wait {remainingSec}s before starting another activity (Spin, Dice, Video Perks, Box or Check-In).
+          To play another activity, you need to wait {remainingSec}s (Spin, Dice, Math Quiz, Video Perks, Box or Check-In).
         </Text>
       </View>
     </View>

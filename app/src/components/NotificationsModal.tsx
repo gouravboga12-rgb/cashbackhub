@@ -123,6 +123,11 @@ export default function NotificationsModal({
   const [notifications, setNotifications] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+
+  const toggleExpand = (id: string) => {
+    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   const fetchNotifications = useCallback(async () => {
     setLoading(true);
@@ -194,6 +199,24 @@ export default function NotificationsModal({
 
   const handleItemPress = (notif: any) => {
     handleSingleRead(notif.id, Boolean(notif.is_read));
+    const hasRoute =
+      notif.type === 'voucher' ||
+      notif.type === 'withdrawal' ||
+      notif.data?.screen === 'Activity' ||
+      notif.type === 'spin' ||
+      notif.data?.screen === 'Spin' ||
+      notif.type === 'dice' ||
+      notif.data?.screen === 'PlayDice' ||
+      notif.type === 'ad' ||
+      notif.data?.screen === 'WatchAds' ||
+      notif.type === 'referral' ||
+      notif.data?.screen === 'Profile';
+
+    if (!hasRoute) {
+      toggleExpand(String(notif.id));
+      return;
+    }
+
     onClose();
     if (navigation) {
       if (notif.type === 'voucher' || notif.type === 'withdrawal' || notif.data?.screen === 'Activity') {
@@ -294,6 +317,10 @@ export default function NotificationsModal({
                 const meta = getNotificationMeta(notif.type);
                 const IconComponent = meta.Icon;
                 const isRead = Boolean(notif.is_read);
+                const notifId = String(notif.id);
+                const isExpanded = Boolean(expandedIds[notifId]);
+                const msgText = String(notif.message || '');
+                const isLong = msgText.length > 90 || msgText.includes('\n');
 
                 return (
                   <TouchableOpacity
@@ -325,9 +352,26 @@ export default function NotificationsModal({
                       <Text style={[styles.notifTitle, !isRead && styles.notifTitleUnread]}>
                         {notif.title}
                       </Text>
-                      <Text style={styles.notifMessage} numberOfLines={3}>
+                      <Text
+                        style={styles.notifMessage}
+                        numberOfLines={isExpanded ? undefined : 3}
+                      >
                         {notif.message}
                       </Text>
+                      {isLong ? (
+                        <TouchableOpacity
+                          onPress={() => {
+                            handleSingleRead(notif.id, isRead);
+                            toggleExpand(notifId);
+                          }}
+                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                          style={styles.expandBtn}
+                        >
+                          <Text style={styles.expandBtnText}>
+                            {isExpanded ? 'Show less' : 'Read full message'}
+                          </Text>
+                        </TouchableOpacity>
+                      ) : null}
                     </View>
                   </TouchableOpacity>
                 );
@@ -549,5 +593,14 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#64748B',
     lineHeight: 17,
+  },
+  expandBtn: {
+    marginTop: 6,
+    alignSelf: 'flex-start',
+  },
+  expandBtnText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#7C3AED',
   },
 });

@@ -54,6 +54,7 @@ export default function PlayDiceScreen({ navigation }: any) {
   const [recentRolls, setRecentRolls] = useState<any[]>([]);
   const [rollResult, setRollResult] = useState<{ face: number; points: number; label: string } | null>(null);
   const [isPreparingAd, setIsPreparingAd] = useState(false);
+  const [unlockingExtra, setUnlockingExtra] = useState(false);
   const { remainingSec: cooldownSec, isCooldownActive } = useActivityCooldown();
   const diceScaleAnim = useRef(new Animated.Value(1)).current;
 
@@ -188,6 +189,27 @@ export default function PlayDiceScreen({ navigation }: any) {
     }
   };
 
+  const handleUnlockExtraDice = async () => {
+    if (unlockingExtra) return;
+    setUnlockingExtra(true);
+    try {
+      const adEarned = await showRewardedAd();
+      if (!adEarned) {
+        setUnlockingExtra(false);
+        return;
+      }
+      const res = await api.post('/dice/unlock-extra');
+      if (res.data?.success) {
+        setDailyLimit((prev) => prev + 1);
+        showInAppNotification('Extra Dice Roll Unlocked! 🎲', res.data.message || '+1 Extra Dice Roll Unlocked!');
+      }
+    } catch (err: any) {
+      showInAppNotification('Notice', err.response?.data?.message || 'Extra dice limit reached for today.', 'info');
+    } finally {
+      setUnlockingExtra(false);
+    }
+  };
+
   const isLimitReached = completedCount >= dailyLimit;
   const remainingRolls = Math.max(0, dailyLimit - completedCount);
   const availablePoints = (wallet?.available_points ?? 0).toLocaleString();
@@ -287,6 +309,22 @@ export default function PlayDiceScreen({ navigation }: any) {
                 <Text style={styles.limitReachedText}>
                   🎯 All {dailyLimit} daily rolls completed! Check back tomorrow.
                 </Text>
+                <TouchableOpacity
+                  onPress={handleUnlockExtraDice}
+                  disabled={unlockingExtra}
+                  style={{
+                    marginTop: 10,
+                    backgroundColor: '#16A34A',
+                    paddingVertical: 11,
+                    paddingHorizontal: 16,
+                    borderRadius: 12,
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 13 }}>
+                    {unlockingExtra ? 'Loading Video Ad...' : '🎬 Watch Video Ad for +1 Extra Roll'}
+                  </Text>
+                </TouchableOpacity>
               </View>
             ) : (
               <TouchableOpacity
@@ -308,7 +346,7 @@ export default function PlayDiceScreen({ navigation }: any) {
                 ) : isCooldownActive ? (
                   <View style={styles.btnRow}>
                     <Clock size={18} color="#FFFFFF" />
-                    <Text style={styles.rollBtnText}>Cooldown: {cooldownSec}s Wait...</Text>
+                    <Text style={styles.rollBtnText}>Wait {cooldownSec}s...</Text>
                   </View>
                 ) : (
                   <View style={styles.btnRow}>

@@ -49,6 +49,7 @@ import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { useAuth } from '../context/AuthContext';
 import { showInAppNotification } from '../services/notificationService';
+import ReferralDetailsModal from '../components/ReferralDetailsModal';
 import api from '../services/api';
 
 export default function ProfileScreen({ navigation }: any) {
@@ -602,44 +603,12 @@ export default function ProfileScreen({ navigation }: any) {
         </View>
       </ScrollView>
 
-      {/* REFER & EARN MODAL (1:1 with Web ReferModal) */}
-      <Modal visible={showReferModal} transparent animationType="fade">
-        <View style={styles.modalBackdrop}>
-          <View style={styles.referModalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Refer Friends & Earn</Text>
-              <TouchableOpacity onPress={() => setShowReferModal(false)}>
-                <X size={20} color="#64748B" />
-              </TouchableOpacity>
-            </View>
-
-            <View style={{ alignItems: 'center', marginVertical: 12 }}>
-              <View style={styles.referIconWrap}>
-                <Sparkles size={32} color="#16A34A" />
-              </View>
-              <Text style={styles.referBadgeText}>Get +100 Free Points Per Friend</Text>
-              <Text style={styles.referSub}>
-                Invite your friends with your unique code. Both of you receive bonus rewards when they sign up!
-              </Text>
-            </View>
-
-            <View style={styles.codeBox}>
-              <Text style={styles.codeValue}>{referralCode}</Text>
-              <TouchableOpacity onPress={handleCopyCode} style={styles.copyBtn}>
-                {copiedCode ? <Check size={16} color="#16A34A" /> : <Copy size={16} color="#5B21B6" />}
-                <Text style={[styles.copyBtnText, copiedCode && { color: '#16A34A' }]}>
-                  {copiedCode ? 'Copied' : 'Copy'}
-                </Text>
-              </TouchableOpacity>
-            </View>
-
-            <TouchableOpacity onPress={handleShareReferral} style={styles.shareBtn} activeOpacity={0.85}>
-              <Share2 size={18} color="#FFFFFF" />
-              <Text style={styles.shareBtnText}>Share Invite Link</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      </Modal>
+      {/* REFER & EARN MODAL (1:1 with Web ReferModal + Referred Members List) */}
+      <ReferralDetailsModal
+        visible={showReferModal}
+        onClose={() => setShowReferModal(false)}
+        fallbackCode={referralCode}
+      />
 
       {/* INFORMATIONAL BOTTOM SHEET MODALS */}
       <Modal

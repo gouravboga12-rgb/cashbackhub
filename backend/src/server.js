@@ -1,5 +1,6 @@
 require('dotenv').config();
 const express = require('express');
+const compression = require('compression');
 const cors = require('cors');
 const helmet = require('helmet');
 const jwt = require('jsonwebtoken');
@@ -13,7 +14,7 @@ const {
   pgInsertAttendance, pgInsertSpinHistory, pgInsertAdCompletion,
   pgInsertDiceRoll, pgInsertMysteryBoxClaim, pgInsertSocialConnect,
   pgInsertAuditLog, pgClearAuditLogs, pgUpsertAppConfig,
-  logAdminAction, recordActivity, syncFromSupabase, getISTTimestamp, getISTDateString
+  logAdminAction, recordActivity, syncFromSupabase, ensureOptimizedSchema, getISTTimestamp, getISTDateString
 } = require('./db');
 const pg = require('./postgres');
 const {
@@ -105,10 +106,31 @@ try {
   console.warn('Google OAuth client initialization warning:', e.message);
 }
 
+app.use(compression());
 app.use(cors({ origin: '*', credentials: true }));
 app.use(helmet({ contentSecurityPolicy: false }));
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ limit: '50mb', extended: true }));
+app.use(express.json({ limit: '5mb' }));
+app.use(express.urlencoded({ limit: '5mb', extended: true }));
+
+// Lightweight IP rate limiter to protect 1GB RAM EC2 from burst/bot floods
+const ipRateBuckets = new Map();
+app.use('/api/v1/', (req, res, next) => {
+  if (req.path.startsWith('/admin/')) return next();
+  const ip = req.ip || 'unknown';
+  const now = Date.now();
+  if (ipRateBuckets.size > 5000) ipRateBuckets.clear();
+  let bucket = ipRateBuckets.get(ip);
+  if (!bucket || now - bucket.start > 60000) {
+    bucket = { start: now, count: 0 };
+    ipRateBuckets.set(ip, bucket);
+  }
+  bucket.count += 1;
+  const limit = req.path === '/auth/login' ? 25 : 180;
+  if (bucket.count > limit) {
+    return res.status(429).json({ success: false, message: 'Too many requests. Please slow down and try again in a minute.' });
+  }
+  next();
+});
 
 // Prevent browser and CDN caching of dynamic API data
 app.use((req, res, next) => {
@@ -2173,15 +2195,26 @@ app.get('/api/v1/admin/notifications', authenticateAdmin, async (req, res) => {
       `)
     ]);
     const stats = statsRes.rows[0] || { active_users: 0, push_enabled_users: 0 };
+    const db = readDb();
     res.json({
       success: true,
       stats,
+      popup_alert: db.platform_settings?.popup_alert || { enabled: false, id: '', title: '', message: '', type: 'info' },
       history: historyRes.rows || []
     });
   } catch (err) {
     console.error('[AdminNotifications] Fetch error:', err.message);
     res.status(500).json({ success: false, message: 'Failed to load notification history' });
   }
+});
+
+app.post('/api/v1/admin/notifications/clear-popup', authenticateAdmin, async (req, res) => {
+  const db = readDb();
+  if (!db.platform_settings) db.platform_settings = {};
+  db.platform_settings.popup_alert = { enabled: false, id: '', title: '', message: '', type: 'info' };
+  await writeDbImmediate(db);
+  logAdminAction(req.user, 'CLEAR_POPUP_ALERT', 'Home Pop-up Modal', 'Disabled active Home Pop-up alert');
+  res.json({ success: true, message: 'Active Home Pop-up disabled.', popup_alert: db.platform_settings.popup_alert });
 });
 
 app.post('/api/v1/admin/notifications/send', authenticateAdmin, async (req, res) => {
@@ -2193,7 +2226,8 @@ app.post('/api/v1/admin/notifications/send', authenticateAdmin, async (req, res)
       target = 'all',
       recipients_input = '',
       send_in_app = true,
-      send_push = true
+      send_push = true,
+      send_popup = false
     } = req.body || {};
 
     const cleanTitle = String(title || '').trim();
@@ -2203,8 +2237,21 @@ app.post('/api/v1/admin/notifications/send', authenticateAdmin, async (req, res)
     if (!cleanTitle || !cleanMessage) {
       return res.status(400).json({ success: false, message: 'Title and message are required.' });
     }
-    if (!send_in_app && !send_push) {
-      return res.status(400).json({ success: false, message: 'Select at least one delivery channel (In-App or Push).' });
+    if (!send_in_app && !send_push && !send_popup) {
+      return res.status(400).json({ success: false, message: 'Select at least one delivery channel (In-App, Push, or Pop-up).' });
+    }
+
+    if (send_popup) {
+      const db = readDb();
+      if (!db.platform_settings) db.platform_settings = {};
+      db.platform_settings.popup_alert = {
+        enabled: true,
+        id: `popup_${Date.now()}`,
+        title: cleanTitle,
+        message: cleanMessage,
+        type: cleanType
+      };
+      await writeDbImmediate(db);
     }
 
     let userRows = [];
@@ -4271,6 +4318,22 @@ app.put('/api/v1/admin/spin-wheel', authenticateAdmin, async (req, res) => {
   if (req.body.maintenance_message !== undefined) {
     db.platform_settings.maintenance_message = String(req.body.maintenance_message).trim();
   }
+  if (req.body.spin_extra_ad_chances_limit !== undefined) {
+    const parsedExtra = parseInt(req.body.spin_extra_ad_chances_limit, 10);
+    if (!isNaN(parsedExtra)) db.platform_settings.spin_extra_ad_chances_limit = Math.max(0, Math.min(50, parsedExtra));
+  }
+  if (req.body.dice_extra_ad_chances_limit !== undefined) {
+    const parsedExtra = parseInt(req.body.dice_extra_ad_chances_limit, 10);
+    if (!isNaN(parsedExtra)) db.platform_settings.dice_extra_ad_chances_limit = Math.max(0, Math.min(50, parsedExtra));
+  }
+  if (req.body.attendance_streak_target_days !== undefined) {
+    const parsedDays = parseInt(req.body.attendance_streak_target_days, 10);
+    if (!isNaN(parsedDays)) db.platform_settings.attendance_streak_target_days = Math.max(2, Math.min(60, parsedDays));
+  }
+  if (req.body.attendance_streak_bonus_points !== undefined) {
+    const parsedBonus = parseInt(req.body.attendance_streak_bonus_points, 10);
+    if (!isNaN(parsedBonus)) db.platform_settings.attendance_streak_bonus_points = Math.max(0, parsedBonus);
+  }
 
   // Update slices if provided
   if (Array.isArray(slices) && slices.length > 0) {
@@ -4342,6 +4405,13 @@ app.get('/api/v1/platform-settings', (req, res) => {
       activity_cooldown_seconds: ps.activity_cooldown_seconds !== undefined ? ps.activity_cooldown_seconds : 15,
       maintenance_mode: Boolean(ps.maintenance_mode),
       maintenance_message: ps.maintenance_message || 'The app is currently under scheduled maintenance. Ads and rewards will resume shortly. Thank you for your patience!',
+      attendance_streak_target_days: ps.attendance_streak_target_days !== undefined ? ps.attendance_streak_target_days : 7,
+      attendance_streak_bonus_points: ps.attendance_streak_bonus_points !== undefined ? ps.attendance_streak_bonus_points : 100,
+      popup_alert: ps.popup_alert || { enabled: false, id: '', title: '', message: '', type: 'info' },
+      spin_extra_ad_chances_limit: ps.spin_extra_ad_chances_limit !== undefined ? ps.spin_extra_ad_chances_limit : 5,
+      dice_extra_ad_chances_limit: ps.dice_extra_ad_chances_limit !== undefined ? ps.dice_extra_ad_chances_limit : 5,
+      math_quiz_settings: ps.math_quiz_settings || { enabled: true, daily_limit: 10, timer_seconds: 15, points_per_correct: 1, max_points_per_round: 20 },
+      banner_rotation_settings: ps.banner_rotation_settings || { enabled: true, advertise_seconds: 60, banners_per_cycle: 8, rotation_seconds: 15 },
       unity_game_id: ps.unity_game_id || '800454462',
       unity_rewarded_id: ps.unity_rewarded_id || 'Rewarded_Android',
       unity_interstitial_id: ps.unity_interstitial_id || 'Interstitial_Android',
@@ -4441,6 +4511,22 @@ app.put('/api/v1/admin/guidelines', authenticateAdmin, async (req, res) => {
   if (req.body.maintenance_message !== undefined) {
     db.platform_settings.maintenance_message = String(req.body.maintenance_message).trim();
   }
+  if (req.body.spin_extra_ad_chances_limit !== undefined) {
+    const parsedExtra = parseInt(req.body.spin_extra_ad_chances_limit, 10);
+    if (!isNaN(parsedExtra)) db.platform_settings.spin_extra_ad_chances_limit = Math.max(0, Math.min(50, parsedExtra));
+  }
+  if (req.body.dice_extra_ad_chances_limit !== undefined) {
+    const parsedExtra = parseInt(req.body.dice_extra_ad_chances_limit, 10);
+    if (!isNaN(parsedExtra)) db.platform_settings.dice_extra_ad_chances_limit = Math.max(0, Math.min(50, parsedExtra));
+  }
+  if (req.body.attendance_streak_target_days !== undefined) {
+    const parsedDays = parseInt(req.body.attendance_streak_target_days, 10);
+    if (!isNaN(parsedDays)) db.platform_settings.attendance_streak_target_days = Math.max(2, Math.min(60, parsedDays));
+  }
+  if (req.body.attendance_streak_bonus_points !== undefined) {
+    const parsedBonus = parseInt(req.body.attendance_streak_bonus_points, 10);
+    if (!isNaN(parsedBonus)) db.platform_settings.attendance_streak_bonus_points = Math.max(0, parsedBonus);
+  }
   if (strict_policy_warning !== undefined) db.platform_settings.strict_policy_warning = String(strict_policy_warning).trim();
   if (custom_guidelines !== undefined && Array.isArray(custom_guidelines)) {
     db.platform_settings.custom_guidelines = custom_guidelines;
@@ -4516,6 +4602,22 @@ app.put('/api/v1/admin/settings', authenticateAdmin, async (req, res) => {
   if (req.body.maintenance_message !== undefined) {
     db.platform_settings.maintenance_message = String(req.body.maintenance_message).trim();
   }
+  if (req.body.spin_extra_ad_chances_limit !== undefined) {
+    const parsedExtra = parseInt(req.body.spin_extra_ad_chances_limit, 10);
+    if (!isNaN(parsedExtra)) db.platform_settings.spin_extra_ad_chances_limit = Math.max(0, Math.min(50, parsedExtra));
+  }
+  if (req.body.dice_extra_ad_chances_limit !== undefined) {
+    const parsedExtra = parseInt(req.body.dice_extra_ad_chances_limit, 10);
+    if (!isNaN(parsedExtra)) db.platform_settings.dice_extra_ad_chances_limit = Math.max(0, Math.min(50, parsedExtra));
+  }
+  if (req.body.attendance_streak_target_days !== undefined) {
+    const parsedDays = parseInt(req.body.attendance_streak_target_days, 10);
+    if (!isNaN(parsedDays)) db.platform_settings.attendance_streak_target_days = Math.max(2, Math.min(60, parsedDays));
+  }
+  if (req.body.attendance_streak_bonus_points !== undefined) {
+    const parsedBonus = parseInt(req.body.attendance_streak_bonus_points, 10);
+    if (!isNaN(parsedBonus)) db.platform_settings.attendance_streak_bonus_points = Math.max(0, parsedBonus);
+  }
   if (req.body.unity_game_id !== undefined && String(req.body.unity_game_id).trim()) {
     db.platform_settings.unity_game_id = String(req.body.unity_game_id).trim();
   }
@@ -4565,6 +4667,18 @@ app.put('/api/v1/admin/settings', authenticateAdmin, async (req, res) => {
 });
 
 // User Spin Config Endpoint
+async function getExtraAdChancesCount(userId, activityType, todayStr) {
+  try {
+    const { rows } = await pg.query(
+      'SELECT COUNT(*)::int AS cnt FROM extra_ad_chances WHERE user_id = $1 AND activity_type = $2 AND grant_date = $3',
+      [userId, activityType, todayStr]
+    );
+    return rows[0]?.cnt || 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
 app.get('/api/v1/spin/config', authenticateToken, async (req, res) => {
   const db = readDb();
   const todayStr = getISTDateString();
@@ -4579,7 +4693,10 @@ app.get('/api/v1/spin/config', authenticateToken, async (req, res) => {
   } catch (e) {
     spinsCompletedToday = (db.spin_history || []).filter(s => s.user_id === req.user.id && dateMatches(s.created_at, todayStr)).length;
   }
-  const dailyLimit = db.platform_settings?.daily_spin_limit || 10;
+  const baseLimit = db.platform_settings?.daily_spin_limit || 10;
+  const extraUnlocked = await getExtraAdChancesCount(req.user.id, 'spin', todayStr);
+  const extraMax = db.platform_settings?.spin_extra_ad_chances_limit !== undefined ? db.platform_settings.spin_extra_ad_chances_limit : 5;
+  const dailyLimit = baseLimit + extraUnlocked;
   const costPerSpin = db.platform_settings?.cost_per_spin !== undefined ? db.platform_settings.cost_per_spin : 10;
   const spinsAvailable = Math.max(0, dailyLimit - spinsCompletedToday);
 
@@ -4589,7 +4706,34 @@ app.get('/api/v1/spin/config', authenticateToken, async (req, res) => {
     spins_available_today: spinsAvailable,
     spins_completed_today: spinsCompletedToday,
     daily_limit: dailyLimit,
+    base_daily_limit: baseLimit,
+    extra_ad_chances_unlocked: extraUnlocked,
+    extra_ad_chances_max: extraMax,
     cost_per_spin: costPerSpin
+  });
+});
+
+app.post('/api/v1/spin/unlock-extra', authenticateToken, async (req, res) => {
+  const db = readDb();
+  const todayStr = getISTDateString();
+  const extraMax = db.platform_settings?.spin_extra_ad_chances_limit !== undefined ? db.platform_settings.spin_extra_ad_chances_limit : 5;
+  if (extraMax <= 0) {
+    return res.status(400).json({ success: false, message: 'Extra spin chances via video are currently disabled.' });
+  }
+  const extraUnlocked = await getExtraAdChancesCount(req.user.id, 'spin', todayStr);
+  if (extraUnlocked >= extraMax) {
+    return res.status(400).json({ success: false, message: `You have reached the maximum ${extraMax} extra spin chances for today.` });
+  }
+  const id = `exc_spin_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+  await pg.query(
+    'INSERT INTO extra_ad_chances (id, user_id, activity_type, grant_date, created_at) VALUES ($1, $2, $3, $4, NOW())',
+    [id, req.user.id, 'spin', todayStr]
+  );
+  res.json({
+    success: true,
+    message: '+1 Extra Spin Chance Unlocked!',
+    extra_ad_chances_unlocked: extraUnlocked + 1,
+    extra_ad_chances_max: extraMax
   });
 });
 
@@ -4608,7 +4752,9 @@ app.post('/api/v1/spin/play', authenticateToken, async (req, res) => {
   } catch (e) {
     spinsCompletedToday = (db.spin_history || []).filter(s => s.user_id === req.user.id && dateMatches(s.created_at, todayStr)).length;
   }
-  const dailyLimit = db.platform_settings?.daily_spin_limit || 10;
+  const baseLimit = db.platform_settings?.daily_spin_limit || 10;
+  const extraUnlocked = await getExtraAdChancesCount(req.user.id, 'spin', todayStr);
+  const dailyLimit = baseLimit + extraUnlocked;
   const costPerSpin = db.platform_settings?.cost_per_spin !== undefined ? db.platform_settings.cost_per_spin : 10;
 
   if (spinsCompletedToday >= dailyLimit) {
@@ -4978,56 +5124,115 @@ app.delete('/api/v1/admin/audit-logs', authenticateAdmin, async (req, res) => {
 // 10. DAILY ATTENDANCE & ADS (USER ENDPOINTS)
 // ----------------------------------------------------
 
+async function computeAttendanceStreak(userId, todayStr, targetDays) {
+  let dates = [];
+  try {
+    const { rows } = await pg.query(
+      `SELECT DISTINCT check_in_date FROM attendance WHERE user_id = $1 ORDER BY check_in_date DESC LIMIT 90`,
+      [userId]
+    );
+    dates = rows.map(r => String(r.check_in_date || '').slice(0, 10)).filter(Boolean);
+  } catch (e) {
+    const db = readDb();
+    dates = Array.from(new Set(
+      (db.attendance || [])
+        .filter(a => a.user_id === userId)
+        .map(a => String(a.check_in_date || '').slice(0, 10))
+    )).sort().reverse();
+  }
+  const dateSet = new Set(dates);
+  const completedToday = dateSet.has(todayStr);
+  const shiftDay = (ymd, deltaDays) => {
+    const [y, m, d] = ymd.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+    return dt.toISOString().slice(0, 10);
+  };
+  let consecutive = 0;
+  let cursor = completedToday ? todayStr : shiftDay(todayStr, -1);
+  while (dateSet.has(cursor) && consecutive < 365) {
+    consecutive += 1;
+    cursor = shiftDay(cursor, -1);
+  }
+  const safeTarget = Math.max(2, Number(targetDays) || 7);
+  const cycleDay = consecutive === 0 ? 0 : (((consecutive - 1) % safeTarget) + 1);
+  return { completedToday, consecutive, cycleDay, targetDays: safeTarget };
+}
+
 app.get('/api/v1/attendance/today', authenticateToken, async (req, res) => {
   const db = readDb();
   const todayStr = getISTDateString();
-  let completed = false;
-  try {
-    const { rows } = await pg.query(
-      'SELECT id FROM attendance WHERE user_id = $1 AND check_in_date = $2 LIMIT 1',
-      [req.user.id, todayStr]
-    );
-    completed = rows.length > 0;
-  } catch (e) {
-    completed = !!(db.attendance || []).find(a => a.user_id === req.user.id && a.check_in_date === todayStr);
-  }
-  
+  const targetDays = db.platform_settings?.attendance_streak_target_days !== undefined ? db.platform_settings.attendance_streak_target_days : 7;
+  const bonusPoints = db.platform_settings?.attendance_streak_bonus_points !== undefined ? db.platform_settings.attendance_streak_bonus_points : 100;
+  const streakInfo = await computeAttendanceStreak(req.user.id, todayStr, targetDays);
+
   res.json({
     success: true,
-    completed,
+    completed: streakInfo.completedToday,
     reward_points: db.platform_settings?.attendance_reward_points || 100,
-    points_to_rupee_ratio: db.platform_settings?.points_to_rupee_ratio || 100
+    points_to_rupee_ratio: db.platform_settings?.points_to_rupee_ratio || 100,
+    current_streak: streakInfo.cycleDay,
+    total_consecutive_days: streakInfo.consecutive,
+    streak_target_days: streakInfo.targetDays,
+    streak_bonus_points: bonusPoints
+  });
+});
+
+app.put('/api/v1/admin/attendance/streak-settings', authenticateAdmin, async (req, res) => {
+  const db = readDb();
+  if (!db.platform_settings) db.platform_settings = {};
+  const { streak_target_days, streak_bonus_points, attendance_reward_points } = req.body || {};
+  if (streak_target_days !== undefined) {
+    const d = parseInt(streak_target_days, 10);
+    if (!isNaN(d)) db.platform_settings.attendance_streak_target_days = Math.max(2, Math.min(60, d));
+  }
+  if (streak_bonus_points !== undefined) {
+    const b = parseInt(streak_bonus_points, 10);
+    if (!isNaN(b)) db.platform_settings.attendance_streak_bonus_points = Math.max(0, b);
+  }
+  if (attendance_reward_points !== undefined) {
+    const r = parseInt(attendance_reward_points, 10);
+    if (!isNaN(r)) db.platform_settings.attendance_reward_points = Math.max(1, r);
+  }
+  await writeDbImmediate(db);
+  logAdminAction(
+    req.user,
+    'UPDATE_ATTENDANCE_STREAK',
+    'Daily Attendance Streak',
+    `Target: ${db.platform_settings.attendance_streak_target_days} days | Bonus: ${db.platform_settings.attendance_streak_bonus_points} pts`
+  );
+  res.json({
+    success: true,
+    streak_target_days: db.platform_settings.attendance_streak_target_days ?? 7,
+    streak_bonus_points: db.platform_settings.attendance_streak_bonus_points ?? 100,
+    attendance_reward_points: db.platform_settings.attendance_reward_points ?? 10
   });
 });
 
 app.post('/api/v1/attendance/check-in', authenticateToken, async (req, res) => {
   const db = readDb();
   const todayStr = getISTDateString();
-  let existing = null;
-  try {
-    const { rows } = await pg.query(
-      'SELECT id FROM attendance WHERE user_id = $1 AND check_in_date = $2 LIMIT 1',
-      [req.user.id, todayStr]
-    );
-    existing = rows[0] || null;
-  } catch (e) {
-    existing = (db.attendance || []).find(a => a.user_id === req.user.id && a.check_in_date === todayStr) || null;
-  }
+  const targetDays = db.platform_settings?.attendance_streak_target_days !== undefined ? db.platform_settings.attendance_streak_target_days : 7;
+  const bonusPoints = db.platform_settings?.attendance_streak_bonus_points !== undefined ? db.platform_settings.attendance_streak_bonus_points : 100;
+  const preCheck = await computeAttendanceStreak(req.user.id, todayStr, targetDays);
 
-  if (existing) {
+  if (preCheck.completedToday) {
     return res.status(400).json({ success: false, message: 'Daily attendance already marked for today' });
   }
 
   const rewardPoints = db.platform_settings?.attendance_reward_points || 100;
-  
+  const newConsecutive = preCheck.consecutive + 1;
+  const newCycleDay = ((newConsecutive - 1) % Math.max(2, Number(targetDays) || 7)) + 1;
+  const earnedStreakBonus = (newCycleDay === (Number(targetDays) || 7) && bonusPoints > 0) ? bonusPoints : 0;
+  const totalCredited = rewardPoints + earnedStreakBonus;
+
   const attRecord = {
     id: `att_${Date.now()}`,
     user_id: req.user.id,
     user_name: req.user.name || 'User',
     user_email: req.user.email || '',
     check_in_date: todayStr,
-    reward_points: rewardPoints,
-    streak_days: 1,
+    reward_points: totalCredited,
+    streak_days: newCycleDay,
     ad_watched_reward: true,
     created_at: getISTTimestamp()
   };
@@ -5038,8 +5243,8 @@ app.post('/api/v1/attendance/check-in', authenticateToken, async (req, res) => {
   let wallet = findUserWallet(db, req.user);
 
   const balanceBefore = wallet.available_points;
-  wallet.available_points += rewardPoints;
-  wallet.total_earned = (wallet.total_earned || 0) + rewardPoints;
+  wallet.available_points += totalCredited;
+  wallet.total_earned = (wallet.total_earned || 0) + totalCredited;
   wallet.updated_at = getISTTimestamp();
 
   const tx = {
@@ -5049,17 +5254,36 @@ app.post('/api/v1/attendance/check-in', authenticateToken, async (req, res) => {
     type: 'Attendance Reward',
     points: rewardPoints,
     balance_before: balanceBefore,
-    balance_after: wallet.available_points,
+    balance_after: balanceBefore + rewardPoints,
     reference_id: `ATT-${todayStr}`,
-    description: `Daily attendance reward (+${rewardPoints} pts)`,
+    description: `Daily attendance reward Day ${newCycleDay}/${targetDays} (+${rewardPoints} pts)`,
     status: 'Completed',
     created_at: getISTTimestamp()
   };
   db.wallet_transactions.unshift(tx);
 
+  let bonusTx = null;
+  if (earnedStreakBonus > 0) {
+    bonusTx = {
+      id: `tx_${Date.now()}_streak`,
+      user_id: req.user.id,
+      user_name: req.user.name || 'User',
+      type: 'Attendance Streak Bonus',
+      points: earnedStreakBonus,
+      balance_before: balanceBefore + rewardPoints,
+      balance_after: wallet.available_points,
+      reference_id: `STREAK-${todayStr}`,
+      description: `${targetDays}-Day Attendance Streak Bonus (+${earnedStreakBonus} pts)`,
+      status: 'Completed',
+      created_at: getISTTimestamp()
+    };
+    db.wallet_transactions.unshift(bonusTx);
+  }
+
   await pgInsertAttendance(attRecord);
   await pgUpsertWallet(wallet);
   await pgInsertTransaction(tx);
+  if (bonusTx) await pgInsertTransaction(bonusTx);
   triggerReferralUnlock(db, req.user).catch(() => {});
 
   recordActivity({
@@ -5067,17 +5291,29 @@ app.post('/api/v1/attendance/check-in', authenticateToken, async (req, res) => {
     user_name: req.user.name || 'User',
     user_email: req.user.email || '',
     type: 'attendance',
-    title: 'Daily Attendance Marked',
-    points: rewardPoints,
-    details: `Marked check-in for ${todayStr} (+${rewardPoints} pts)`
+    title: earnedStreakBonus > 0 ? `${targetDays}-Day Attendance Streak Completed!` : 'Daily Attendance Marked',
+    points: totalCredited,
+    details: `Marked check-in Day ${newCycleDay}/${targetDays} for ${todayStr} (+${totalCredited} pts)`
   });
 
-  createNotification(req.user.id, '📅 Daily Check-in Claimed!', `Daily check-in completed! +${rewardPoints} Points credited to your wallet.`, 'attendance').catch(() => {});
+  createNotification(
+    req.user.id,
+    earnedStreakBonus > 0 ? `🔥 ${targetDays}-Day Streak Bonus Unlocked!` : '📅 Daily Check-in Claimed!',
+    earnedStreakBonus > 0
+      ? `Congrats! You completed ${targetDays} days in a row and earned +${rewardPoints} daily pts + ${earnedStreakBonus} streak bonus pts!`
+      : `Daily check-in Day ${newCycleDay}/${targetDays} completed! +${rewardPoints} Points credited to your wallet.`,
+    'attendance'
+  ).catch(() => {});
 
   res.json({
     success: true,
-    message: `Daily attendance marked! You earned +${rewardPoints} points!`,
-    reward_points: rewardPoints,
+    message: earnedStreakBonus > 0
+      ? `🎉 ${targetDays}-Day Streak Completed! You earned +${rewardPoints} pts + ${earnedStreakBonus} bonus pts!`
+      : `Daily attendance marked! Day ${newCycleDay}/${targetDays} (+${rewardPoints} points)`,
+    reward_points: totalCredited,
+    streak_bonus_awarded: earnedStreakBonus,
+    current_streak: newCycleDay,
+    streak_target_days: targetDays,
     wallet
   });
 });
@@ -5422,17 +5658,47 @@ app.get('/api/v1/dice', authenticateToken, async (req, res) => {
     ]
   };
 
-  const dailyLimit = diceSettings.daily_limit || 10;
+  const baseLimit = diceSettings.daily_limit || 10;
+  const extraUnlocked = await getExtraAdChancesCount(req.user.id, 'dice', todayStr);
+  const extraMax = db.platform_settings?.dice_extra_ad_chances_limit !== undefined ? db.platform_settings.dice_extra_ad_chances_limit : 5;
+  const dailyLimit = baseLimit + extraUnlocked;
   const rollsRemaining = Math.max(0, dailyLimit - userRollsToday.length);
 
   res.json({
     success: true,
     settings: diceSettings,
     daily_limit: dailyLimit,
+    base_daily_limit: baseLimit,
+    extra_ad_chances_unlocked: extraUnlocked,
+    extra_ad_chances_max: extraMax,
     rolls_completed_today: userRollsToday.length,
     rolls_remaining: rollsRemaining,
     ads: db.advertisements || [],
     recent_rolls: userRollsToday.slice(0, 10)
+  });
+});
+
+app.post('/api/v1/dice/unlock-extra', authenticateToken, async (req, res) => {
+  const db = readDb();
+  const todayStr = getISTDateString();
+  const extraMax = db.platform_settings?.dice_extra_ad_chances_limit !== undefined ? db.platform_settings.dice_extra_ad_chances_limit : 5;
+  if (extraMax <= 0) {
+    return res.status(400).json({ success: false, message: 'Extra dice chances via video are currently disabled.' });
+  }
+  const extraUnlocked = await getExtraAdChancesCount(req.user.id, 'dice', todayStr);
+  if (extraUnlocked >= extraMax) {
+    return res.status(400).json({ success: false, message: `You have reached the maximum ${extraMax} extra dice chances for today.` });
+  }
+  const id = `exc_dice_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+  await pg.query(
+    'INSERT INTO extra_ad_chances (id, user_id, activity_type, grant_date, created_at) VALUES ($1, $2, $3, $4, NOW())',
+    [id, req.user.id, 'dice', todayStr]
+  );
+  res.json({
+    success: true,
+    message: '+1 Extra Dice Roll Unlocked!',
+    extra_ad_chances_unlocked: extraUnlocked + 1,
+    extra_ad_chances_max: extraMax
   });
 });
 
@@ -5468,7 +5734,9 @@ app.post('/api/v1/dice/roll', authenticateToken, async (req, res) => {
     ]
   };
 
-  const dailyLimit = diceSettings.daily_limit || 10;
+  const baseLimit = diceSettings.daily_limit || 10;
+  const extraUnlocked = await getExtraAdChancesCount(req.user.id, 'dice', todayStr);
+  const dailyLimit = baseLimit + extraUnlocked;
   if (userRollsToday.length >= dailyLimit) {
     return res.status(400).json({
       success: false,
@@ -6433,7 +6701,418 @@ app.get('/api/v1/platform/settings', (req, res) => {
   });
 });
 
+// ─── 1. Referral Summary Endpoint (User App) ─────────────────────────────
+app.get('/api/v1/referrals/summary', authenticateToken, async (req, res) => {
+  try {
+    const db = readDb();
+    const userId = req.user.id;
+    const rewardPerRef = db.platform_settings?.referral_reward_points !== undefined ? db.platform_settings.referral_reward_points : 100;
+
+    const [refsRes, ptsRes] = await Promise.all([
+      pg.query(
+        `SELECT id, name, email, status, created_at FROM users WHERE referred_by = $1 ORDER BY created_at DESC LIMIT 200`,
+        [userId]
+      ),
+      pg.query(
+        `SELECT COALESCE(SUM(points), 0)::int AS total_pts, COUNT(*)::int AS unlocked_txs
+         FROM wallet_transactions
+         WHERE user_id = $1 AND type = 'Referral Reward'`,
+        [userId]
+      )
+    ]);
+
+    const referredUsers = (refsRes.rows || []).map(r => ({
+      id: r.id,
+      name: r.name || 'User',
+      created_at: r.created_at,
+      status: r.status || 'active'
+    }));
+    const totalReferredCount = referredUsers.length;
+    const unlockedCount = ptsRes.rows[0]?.unlocked_txs || 0;
+    const pendingCount = Math.max(0, totalReferredCount - unlockedCount);
+    const totalReferralPointsEarned = ptsRes.rows[0]?.total_pts || 0;
+
+    res.json({
+      success: true,
+      referral_code: req.user.referral_code || 'PERKFY100',
+      reward_per_referral: rewardPerRef,
+      total_referred_count: totalReferredCount,
+      unlocked_count: unlockedCount,
+      pending_count: pendingCount,
+      total_referral_points_earned: totalReferralPointsEarned,
+      referred_users: referredUsers
+    });
+  } catch (err) {
+    console.error('[ReferralsSummary] Error:', err.message);
+    res.status(500).json({ success: false, message: 'Failed to load referral details' });
+  }
+});
+
+// ─── 2. Math Quiz Engine (15s Round Blitz, 10 Rounds/Day) ─────────────────
+const activeMathQuizTokens = new Map();
+
+function getMathQuizConfig(db) {
+  const cfg = db.platform_settings?.math_quiz_settings || {};
+  return {
+    enabled: cfg.enabled !== undefined ? Boolean(cfg.enabled) : true,
+    daily_limit: Math.max(1, parseInt(cfg.daily_limit, 10) || 10),
+    timer_seconds: Math.max(5, Math.min(120, parseInt(cfg.timer_seconds, 10) || 15)),
+    points_per_correct: Math.max(1, parseInt(cfg.points_per_correct, 10) || 1),
+    max_points_per_round: Math.max(1, parseInt(cfg.max_points_per_round, 10) || 20)
+  };
+}
+
+app.get('/api/v1/math-quiz/status', authenticateToken, async (req, res) => {
+  try {
+    const db = readDb();
+    const todayStr = getISTDateString();
+    const cfg = getMathQuizConfig(db);
+    const { rows } = await pg.query(
+      'SELECT COUNT(*)::int AS cnt, COALESCE(SUM(points_earned), 0)::int AS pts FROM math_quiz_rounds WHERE user_id = $1 AND play_date = $2',
+      [req.user.id, todayStr]
+    );
+    const roundsPlayedToday = rows[0]?.cnt || 0;
+    const pointsEarnedToday = rows[0]?.pts || 0;
+    res.json({
+      success: true,
+      settings: cfg,
+      rounds_played_today: roundsPlayedToday,
+      rounds_remaining_today: Math.max(0, cfg.daily_limit - roundsPlayedToday),
+      daily_limit: cfg.daily_limit,
+      timer_seconds: cfg.timer_seconds,
+      points_per_correct: cfg.points_per_correct,
+      points_earned_today: pointsEarnedToday
+    });
+  } catch (err) {
+    console.error('[MathQuizStatus] Error:', err.message);
+    res.status(500).json({ success: false, message: 'Failed to load Math Quiz status' });
+  }
+});
+
+app.post('/api/v1/math-quiz/start', authenticateToken, async (req, res) => {
+  try {
+    const db = readDb();
+    const todayStr = getISTDateString();
+    const cfg = getMathQuizConfig(db);
+    if (!cfg.enabled) {
+      return res.status(400).json({ success: false, message: 'Math Quiz is currently paused by Admin.' });
+    }
+    const { rows } = await pg.query(
+      'SELECT COUNT(*)::int AS cnt FROM math_quiz_rounds WHERE user_id = $1 AND play_date = $2',
+      [req.user.id, todayStr]
+    );
+    const played = rows[0]?.cnt || 0;
+    if (played >= cfg.daily_limit) {
+      return res.status(400).json({ success: false, message: `You have completed all ${cfg.daily_limit} Math Quiz rounds for today!` });
+    }
+
+    if (activeMathQuizTokens.size > 5000) activeMathQuizTokens.clear();
+    const roundToken = `mq_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    activeMathQuizTokens.set(roundToken, { userId: req.user.id, createdAt: Date.now(), playDate: todayStr });
+
+    res.json({
+      success: true,
+      round_token: roundToken,
+      timer_seconds: cfg.timer_seconds,
+      points_per_correct: cfg.points_per_correct,
+      rounds_remaining_today: Math.max(0, cfg.daily_limit - played)
+    });
+  } catch (err) {
+    console.error('[MathQuizStart] Error:', err.message);
+    res.status(500).json({ success: false, message: 'Failed to start Math Quiz round' });
+  }
+});
+
+app.post('/api/v1/math-quiz/claim', authenticateToken, async (req, res) => {
+  try {
+    const { round_token, difficulty = 'easy', correct_count = 0, attempts_count = 0 } = req.body || {};
+    const tokenInfo = activeMathQuizTokens.get(round_token);
+    if (!tokenInfo || tokenInfo.userId !== req.user.id) {
+      return res.status(400).json({ success: false, message: 'Invalid or expired quiz round token.' });
+    }
+    activeMathQuizTokens.delete(round_token);
+
+    const db = readDb();
+    const todayStr = getISTDateString();
+    const cfg = getMathQuizConfig(db);
+
+    const { rows } = await pg.query(
+      'SELECT COUNT(*)::int AS cnt FROM math_quiz_rounds WHERE user_id = $1 AND play_date = $2',
+      [req.user.id, todayStr]
+    );
+    if ((rows[0]?.cnt || 0) >= cfg.daily_limit) {
+      return res.status(400).json({ success: false, message: 'Daily Math Quiz round limit reached.' });
+    }
+
+    const safeCorrect = Math.max(0, Math.min(100, parseInt(correct_count, 10) || 0));
+    const safeAttempts = Math.max(safeCorrect, parseInt(attempts_count, 10) || safeCorrect);
+    const rawPoints = safeCorrect * cfg.points_per_correct;
+    const pointsEarned = Math.min(cfg.max_points_per_round, rawPoints);
+    const accuracy = safeAttempts > 0 ? Math.round((safeCorrect / safeAttempts) * 100) : 0;
+
+    const roundId = `mqr_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    await pg.query(
+      `INSERT INTO math_quiz_rounds (id, user_id, difficulty, correct_count, attempts_count, points_earned, accuracy, play_date, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())`,
+      [roundId, req.user.id, String(difficulty || 'easy'), safeCorrect, safeAttempts, pointsEarned, accuracy, todayStr]
+    );
+
+    let wallet = findUserWallet(db, req.user);
+    if (pointsEarned > 0) {
+      const balanceBefore = wallet.available_points;
+      wallet.available_points += pointsEarned;
+      wallet.total_earned = (wallet.total_earned || 0) + pointsEarned;
+      wallet.updated_at = getISTTimestamp();
+
+      const tx = {
+        id: `tx_${Date.now()}_mq`,
+        user_id: req.user.id,
+        user_name: req.user.name || 'User',
+        type: 'Math Quiz Reward',
+        points: pointsEarned,
+        balance_before: balanceBefore,
+        balance_after: wallet.available_points,
+        reference_id: roundId,
+        description: `Math Quiz (${difficulty}): ${safeCorrect} correct (+${pointsEarned} pts)`,
+        status: 'Completed',
+        created_at: getISTTimestamp()
+      };
+      db.wallet_transactions.unshift(tx);
+      await pgUpsertWallet(wallet);
+      await pgInsertTransaction(tx);
+      triggerReferralUnlock(db, req.user).catch(() => {});
+    }
+
+    recordActivity({
+      user_id: req.user.id,
+      user_name: req.user.name || 'User',
+      user_email: req.user.email || '',
+      type: 'math_quiz',
+      title: 'Math Quiz Round Completed',
+      points: pointsEarned,
+      details: `${safeCorrect}/${safeAttempts} correct (${accuracy}%) on ${difficulty} (+${pointsEarned} pts)`
+    });
+
+    res.json({
+      success: true,
+      points_earned: pointsEarned,
+      correct_count: safeCorrect,
+      accuracy,
+      wallet
+    });
+  } catch (err) {
+    console.error('[MathQuizClaim] Error:', err.message);
+    res.status(500).json({ success: false, message: 'Failed to claim Math Quiz points' });
+  }
+});
+
+app.get('/api/v1/admin/math-quiz', authenticateAdmin, async (req, res) => {
+  try {
+    const db = readDb();
+    const todayStr = getISTDateString();
+    const cfg = getMathQuizConfig(db);
+    const [statsRes, recentRes] = await Promise.all([
+      pg.query(
+        'SELECT COUNT(*)::int AS rounds_today, COALESCE(SUM(correct_count),0)::int AS correct_today, COALESCE(SUM(points_earned),0)::int AS points_today FROM math_quiz_rounds WHERE play_date = $1',
+        [todayStr]
+      ),
+      pg.query(
+        `SELECT r.*, u.name AS user_name, u.email AS user_email
+         FROM math_quiz_rounds r
+         LEFT JOIN users u ON u.id = r.user_id
+         ORDER BY r.created_at DESC LIMIT 30`
+      )
+    ]);
+    res.json({
+      success: true,
+      settings: cfg,
+      stats: statsRes.rows[0] || { rounds_today: 0, correct_today: 0, points_today: 0 },
+      recent_rounds: recentRes.rows || []
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to load Math Quiz config' });
+  }
+});
+
+app.put('/api/v1/admin/math-quiz', authenticateAdmin, async (req, res) => {
+  const db = readDb();
+  if (!db.platform_settings) db.platform_settings = {};
+  const cur = getMathQuizConfig(db);
+  const { enabled, daily_limit, timer_seconds, points_per_correct, max_points_per_round } = req.body || {};
+  db.platform_settings.math_quiz_settings = {
+    enabled: enabled !== undefined ? Boolean(enabled) : cur.enabled,
+    daily_limit: daily_limit !== undefined ? Math.max(1, parseInt(daily_limit, 10) || 10) : cur.daily_limit,
+    timer_seconds: timer_seconds !== undefined ? Math.max(5, Math.min(120, parseInt(timer_seconds, 10) || 15)) : cur.timer_seconds,
+    points_per_correct: points_per_correct !== undefined ? Math.max(1, parseInt(points_per_correct, 10) || 1) : cur.points_per_correct,
+    max_points_per_round: max_points_per_round !== undefined ? Math.max(1, parseInt(max_points_per_round, 10) || 20) : cur.max_points_per_round
+  };
+  await writeDbImmediate(db);
+  logAdminAction(req.user, 'UPDATE_MATH_QUIZ', 'Math Quiz Engine', JSON.stringify(db.platform_settings.math_quiz_settings));
+  res.json({ success: true, settings: db.platform_settings.math_quiz_settings });
+});
+
+// ─── 3. Home Banner Ads & Advertiser Inquiries ───────────────────────────
+function getBannerRotationConfig(db) {
+  const cfg = db.platform_settings?.banner_rotation_settings || {};
+  return {
+    enabled: cfg.enabled !== undefined ? Boolean(cfg.enabled) : true,
+    advertise_seconds: Math.max(10, Math.min(300, parseInt(cfg.advertise_seconds, 10) || 60)),
+    banners_per_cycle: Math.max(1, Math.min(20, parseInt(cfg.banners_per_cycle, 10) || 8)),
+    rotation_seconds: Math.max(5, Math.min(120, parseInt(cfg.rotation_seconds, 10) || 15))
+  };
+}
+
+app.get('/api/v1/ads/banners/active', async (req, res) => {
+  try {
+    const db = readDb();
+    const { rows } = await pg.query(
+      'SELECT id, title, image_url, target_url FROM custom_banners WHERE is_active = true ORDER BY created_at DESC LIMIT 20'
+    );
+    res.json({
+      success: true,
+      banners: rows || [],
+      config: getBannerRotationConfig(db)
+    });
+  } catch (err) {
+    res.json({ success: true, banners: [], config: getBannerRotationConfig(readDb()) });
+  }
+});
+
+app.post('/api/v1/ads/banners/:id/track', async (req, res) => {
+  const { id } = req.params;
+  const { event } = req.body || {};
+  try {
+    if (event === 'click') {
+      await pg.query('UPDATE custom_banners SET clicks = clicks + 1 WHERE id = $1', [id]);
+    } else {
+      await pg.query('UPDATE custom_banners SET impressions = impressions + 1 WHERE id = $1', [id]);
+    }
+  } catch (e) {}
+  res.json({ success: true });
+});
+
+app.post('/api/v1/ads/inquiries', async (req, res) => {
+  try {
+    const { name, business_name = '', phone, email = '', budget = '', message = '', user_id = '' } = req.body || {};
+    if (!String(name || '').trim() || !String(phone || '').trim()) {
+      return res.status(400).json({ success: false, message: 'Name and phone number are required.' });
+    }
+    const id = `inq_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    await pg.query(
+      `INSERT INTO ad_inquiries (id, user_id, name, business_name, phone, email, budget, message, status, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'New', NOW())`,
+      [id, String(user_id || ''), String(name).trim(), String(business_name).trim(), String(phone).trim(), String(email).trim(), String(budget).trim(), String(message).trim()]
+    );
+    res.json({ success: true, id, message: 'Thank you! Our team will contact you shortly regarding advertising on Perkfy.' });
+  } catch (err) {
+    console.error('[AdInquiry] Error:', err.message);
+    res.status(500).json({ success: false, message: 'Failed to submit inquiry' });
+  }
+});
+
+app.get('/api/v1/admin/banners', authenticateAdmin, async (req, res) => {
+  try {
+    const db = readDb();
+    const { rows } = await pg.query('SELECT * FROM custom_banners ORDER BY created_at DESC');
+    res.json({ success: true, banners: rows || [], config: getBannerRotationConfig(db) });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to load banners' });
+  }
+});
+
+app.post('/api/v1/admin/banners', authenticateAdmin, upload.single('image'), async (req, res) => {
+  try {
+    const { title, target_url = '', image_url = '' } = req.body || {};
+    if (!String(title || '').trim()) {
+      return res.status(400).json({ success: false, message: 'Banner title is required.' });
+    }
+    let finalUrl = String(image_url || '').trim();
+    if (req.file && req.file.buffer) {
+      const s3Res = await uploadToS3(req.file.buffer, req.file.originalname, req.file.mimetype, 'ads');
+      finalUrl = s3Res.url;
+    }
+    if (!finalUrl) {
+      return res.status(400).json({ success: false, message: 'Upload a banner image or provide an image URL.' });
+    }
+    const id = `bnr_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    const { rows } = await pg.query(
+      `INSERT INTO custom_banners (id, title, image_url, target_url, is_active, created_at)
+       VALUES ($1, $2, $3, $4, true, NOW()) RETURNING *`,
+      [id, String(title).trim(), finalUrl, String(target_url).trim()]
+    );
+    logAdminAction(req.user, 'CREATE_CUSTOM_BANNER', id, `Title: ${title}`);
+    res.json({ success: true, banner: rows[0] });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to create banner: ' + err.message });
+  }
+});
+
+app.put('/api/v1/admin/banners/:id', authenticateAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { is_active, title, target_url } = req.body || {};
+    const { rows } = await pg.query(
+      `UPDATE custom_banners SET
+         is_active = COALESCE($1, is_active),
+         title = COALESCE($2, title),
+         target_url = COALESCE($3, target_url)
+       WHERE id = $4 RETURNING *`,
+      [is_active !== undefined ? Boolean(is_active) : null, title !== undefined ? String(title).trim() : null, target_url !== undefined ? String(target_url).trim() : null, id]
+    );
+    res.json({ success: true, banner: rows[0] });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to update banner' });
+  }
+});
+
+app.delete('/api/v1/admin/banners/:id', authenticateAdmin, async (req, res) => {
+  try {
+    await pg.query('DELETE FROM custom_banners WHERE id = $1', [req.params.id]);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to delete banner' });
+  }
+});
+
+app.put('/api/v1/admin/banners-config', authenticateAdmin, async (req, res) => {
+  const db = readDb();
+  if (!db.platform_settings) db.platform_settings = {};
+  const cur = getBannerRotationConfig(db);
+  const { enabled, advertise_seconds, banners_per_cycle, rotation_seconds } = req.body || {};
+  db.platform_settings.banner_rotation_settings = {
+    enabled: enabled !== undefined ? Boolean(enabled) : cur.enabled,
+    advertise_seconds: advertise_seconds !== undefined ? Math.max(10, Math.min(300, parseInt(advertise_seconds, 10) || 60)) : cur.advertise_seconds,
+    banners_per_cycle: banners_per_cycle !== undefined ? Math.max(1, Math.min(20, parseInt(banners_per_cycle, 10) || 8)) : cur.banners_per_cycle,
+    rotation_seconds: rotation_seconds !== undefined ? Math.max(5, Math.min(120, parseInt(rotation_seconds, 10) || 15)) : cur.rotation_seconds
+  };
+  await writeDbImmediate(db);
+  res.json({ success: true, config: db.platform_settings.banner_rotation_settings });
+});
+
+app.get('/api/v1/admin/inquiries', authenticateAdmin, async (req, res) => {
+  try {
+    const { rows } = await pg.query('SELECT * FROM ad_inquiries ORDER BY created_at DESC LIMIT 200');
+    res.json({ success: true, inquiries: rows || [] });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to load inquiries' });
+  }
+});
+
+app.put('/api/v1/admin/inquiries/:id', authenticateAdmin, async (req, res) => {
+  try {
+    const { status } = req.body || {};
+    const { rows } = await pg.query(
+      'UPDATE ad_inquiries SET status = $1 WHERE id = $2 RETURNING *',
+      [String(status || 'Contacted'), req.params.id]
+    );
+    res.json({ success: true, inquiry: rows[0] });
+  } catch (err) {
+    res.status(500).json({ success: false, message: 'Failed to update inquiry' });
+  }
+});
+
 if (require.main === module) {
+  ensureOptimizedSchema().catch(() => {});
   app.listen(PORT, () => {
     console.log(`====================================================`);
     console.log(`🎉 CashBack Hub API Server running on port ${PORT}`);

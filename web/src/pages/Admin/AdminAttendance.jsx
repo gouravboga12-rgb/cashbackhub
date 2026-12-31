@@ -20,6 +20,10 @@ export default function AdminAttendance() {
   const [filterStatus, setFilterStatus] = useState('all'); // all, completed, pending
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTab, setActiveTab] = useState('users'); // 'users' or 'logs'
+  const [streakTargetDays, setStreakTargetDays] = useState(7);
+  const [streakBonusPoints, setStreakBonusPoints] = useState(100);
+  const [savingStreak, setSavingStreak] = useState(false);
+  const [streakMsg, setStreakMsg] = useState('');
 
   useEffect(() => {
     fetchAttendanceData();
@@ -28,10 +32,18 @@ export default function AdminAttendance() {
   const fetchAttendanceData = async () => {
     try {
       setLoading(true);
-      const res = await adminApi.get('/admin/attendance');
+      const [res, psRes] = await Promise.all([
+        adminApi.get('/admin/attendance'),
+        adminApi.get('/platform-settings').catch(() => ({ data: {} }))
+      ]);
       if (res.data && res.data.success) {
         setUsers(res.data.users || []);
         setHistoryLogs(res.data.history_logs || []);
+      }
+      const ps = psRes.data?.platform_settings;
+      if (ps) {
+        if (ps.attendance_streak_target_days !== undefined) setStreakTargetDays(ps.attendance_streak_target_days);
+        if (ps.attendance_streak_bonus_points !== undefined) setStreakBonusPoints(ps.attendance_streak_bonus_points);
       }
     } catch (err) {
       console.warn('Backend attendance API offline, loading fallback dataset.');
@@ -73,8 +85,44 @@ export default function AdminAttendance() {
     document.body.removeChild(link);
   };
 
+  const handleSaveStreak = async (e) => {
+    e.preventDefault();
+    try {
+      setSavingStreak(true);
+      const res = await adminApi.put('/admin/attendance/streak-settings', {
+        streak_target_days: streakTargetDays,
+        streak_bonus_points: streakBonusPoints
+      });
+      if (res.data?.success) {
+        setStreakMsg(`Saved! Day ${res.data.streak_target_days} Streak Bonus = +${res.data.streak_bonus_points} pts`);
+        setTimeout(() => setStreakMsg(''), 4000);
+      }
+    } catch {
+      setStreakMsg('Failed to save streak settings');
+    } finally {
+      setSavingStreak(false);
+    }
+  };
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+      {/* Streak Bonus Settings Card */}
+      <form onSubmit={handleSaveStreak} style={{ background: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '16px', padding: '18px 20px', display: 'flex', flexWrap: 'wrap', alignItems: 'flex-end', gap: '16px', justifyContent: 'space-between' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '14px', alignItems: 'flex-end' }}>
+          <div>
+            <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>Streak Target Days</label>
+            <input type="number" min={2} max={60} value={streakTargetDays} onChange={(e) => setStreakTargetDays(e.target.value)} style={{ width: '130px', padding: '9px 12px', borderRadius: '10px', border: '1px solid #CBD5E1', fontWeight: 700 }} />
+          </div>
+          <div>
+            <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>Streak Bonus Points</label>
+            <input type="number" min={0} max={10000} value={streakBonusPoints} onChange={(e) => setStreakBonusPoints(e.target.value)} style={{ width: '140px', padding: '9px 12px', borderRadius: '10px', border: '1px solid #CBD5E1', fontWeight: 700 }} />
+          </div>
+          <button type="submit" disabled={savingStreak} style={{ padding: '10px 18px', borderRadius: '10px', border: 'none', background: '#7C3AED', color: '#FFFFFF', fontWeight: 700, cursor: 'pointer' }}>
+            {savingStreak ? 'Saving...' : 'Save Streak Bonus'}
+          </button>
+        </div>
+        {streakMsg && <span style={{ fontSize: '13px', fontWeight: 700, color: '#16A34A' }}>{streakMsg}</span>}
+      </form>
       
       {/* Top Header Summary Cards */}
       <div

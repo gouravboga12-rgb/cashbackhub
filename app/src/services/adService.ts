@@ -261,13 +261,13 @@ export function getRemainingActivityCooldownSec(nowMs: number = Date.now()): num
 }
 
 export function getActivityCooldownNoticeMessage(remainingSec: number): string {
-  return `Cooldown time is running (${remainingSec}s left). Please wait before doing another activity.`;
+  return `To play another activity, you need to wait ${remainingSec}s.`;
 }
 
 export function notifyActivityCooldown(remainingSec: number = getRemainingActivityCooldownSec()): number {
   if (remainingSec <= 0) return 0;
   showInAppNotification(
-    'Activity Cooldown Running ⏳',
+    `Please Wait • ${remainingSec}s Remaining ⏳`,
     getActivityCooldownNoticeMessage(remainingSec),
     'info'
   );
@@ -358,7 +358,7 @@ function reportAdClientError(provider: 'admob' | 'unity', format: AdFormatKey, e
       brand: Device.brand || 'unknown',
       model: Device.modelName || 'unknown',
       os_version: Device.osVersion || String(Platform.Version),
-      app_version: '1.2.8',
+      app_version: '1.2.9',
     }).catch(() => {});
   } catch {}
 }

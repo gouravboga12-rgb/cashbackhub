@@ -11,7 +11,7 @@ const pool = new Pool({
   database: process.env.DB_NAME || 'perkfy_db',
   user: process.env.DB_USER || 'perkfy_admin',
   password: process.env.DB_PASSWORD || 'PerkfySecure2026!',
-  max: 20,
+  max: 30,
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000,
 });

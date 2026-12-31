@@ -21,6 +21,7 @@ import WatchAdsScreen from '../screens/WatchAdsScreen';
 import PlayDiceScreen from '../screens/PlayDiceScreen';
 import WithdrawScreen from '../screens/WithdrawScreen';
 import MysteryBoxScreen from '../screens/MysteryBoxScreen';
+import MathQuizScreen from '../screens/MathQuizScreen';
 
 import { COLORS } from '../theme';
 
@@ -135,6 +136,7 @@ export default function AppNavigator() {
           <Stack.Screen name="SpinWin" component={SpinWinScreen} />
           <Stack.Screen name="Withdraw" component={WithdrawScreen} />
           <Stack.Screen name="MysteryBox" component={MysteryBoxScreen} />
+          <Stack.Screen name="MathQuiz" component={MathQuizScreen} />
         </>
       )}
     </Stack.Navigator>

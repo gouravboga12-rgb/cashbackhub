@@ -26,6 +26,8 @@ import AdminWallets from './pages/Admin/AdminWallets';
 import AdminSpinWheel from './pages/Admin/AdminSpinWheel';
 import AdminDiceGame from './pages/Admin/AdminDiceGame';
 import AdminMysteryBox from './pages/Admin/AdminMysteryBox';
+import AdminMathQuiz from './pages/Admin/AdminMathQuiz';
+import AdminBanners from './pages/Admin/AdminBanners';
 import AdminGuidelines from './pages/Admin/AdminGuidelines';
 import AdminActivities from './pages/Admin/AdminActivities';
 import AdminNotifications from './pages/Admin/AdminNotifications';
@@ -414,6 +416,26 @@ function AppContent() {
             <AdminAuthGuard>
               <AdminLayout>
                 <AdminNotifications />
+              </AdminLayout>
+            </AdminAuthGuard>
+          }
+        />
+        <Route
+          path="/admin/math-quiz"
+          element={
+            <AdminAuthGuard>
+              <AdminLayout>
+                <AdminMathQuiz />
+              </AdminLayout>
+            </AdminAuthGuard>
+          }
+        />
+        <Route
+          path="/admin/banners"
+          element={
+            <AdminAuthGuard>
+              <AdminLayout>
+                <AdminBanners />
               </AdminLayout>
             </AdminAuthGuard>
           }

@@ -20,7 +20,9 @@ import {
   Tv,
   UserPlus,
   Award,
-  Bell
+  Bell,
+  Calculator,
+  Megaphone
 } from 'lucide-react';
 
 export default function AdminLayout({ children }) {
@@ -64,6 +66,8 @@ export default function AdminLayout({ children }) {
     { to: '/admin/spin-wheel', label: 'Spin Wheel Engine', icon: Disc },
     { to: '/admin/dice', label: 'Dice Game Engine', icon: Dices },
     { to: '/admin/mystery-box', label: 'Mystery Box Engine', icon: Sparkles },
+    { to: '/admin/math-quiz', label: 'Math Quiz Engine', icon: Calculator },
+    { to: '/admin/banners', label: 'Banner Ads & Inquiries', icon: Megaphone },
     { to: '/admin/guidelines', label: 'App Guidelines & Video', icon: Tv },
     { to: '/admin/notifications', label: 'Notifications Center', icon: Bell },
     { to: '/admin/activities', label: 'User Activities', icon: Activity },
@@ -81,6 +85,8 @@ export default function AdminLayout({ children }) {
     if (p.includes('spin-wheel')) return 'Spin Wheel Probabilities & Daily Budgets';
     if (p.includes('dice')) return 'Dice Game Engine & Probabilities';
     if (p.includes('mystery-box')) return 'Mystery Box Probabilities & Daily Settings';
+    if (p.includes('math-quiz')) return 'Math Quiz Engine & Timer Settings';
+    if (p.includes('banners')) return 'Home Banner Ads & Advertiser Inquiries';
     if (p.includes('guidelines')) return 'App Guidelines & Tutorial Video Configuration';
     if (p.includes('notifications')) return 'Notifications Center (In-App & Push)';
     if (p.includes('activities')) return 'User Activities Ledger';
